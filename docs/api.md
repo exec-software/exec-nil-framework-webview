@@ -18,6 +18,7 @@ the application polls events.
 | `evaluate-function(surface: Window, body: text)` | `Result of Operation, text` | Execute a synchronous JavaScript function body; use an explicit `return` for a value. |
 | `poll-event(surface: Window)` | `Result of PendingEvent, text` | Pump a bounded batch and return `Option.Some holding Event`, or `Option.None` when empty. |
 | `close-window(surface: Window)` | `Result of boolean, text` | Invalidate the window and its outstanding operations/events. Closing twice is an error. |
+| `select-folder(surface: Window, title: text)` | `Result of Operation, text` | Open the native modal folder chooser on a shown window. Import `nilwebview.folder`. |
 
 `Window.handle` and `Operation.id` are opaque numbers, checked against the
 execution context and lifetime. Do not fabricate them or persist them across
@@ -74,6 +75,8 @@ An `Event` contains these fields:
 | `NavigationRequested` | Cancelled document-navigation destination as a JSON string; the application decides whether to follow. |
 | `CloseRequested` | Native/page close request; application calls `close-window`. |
 | `ProviderFailed` | Browser failure; close the affected window. |
+| `FolderSelectionCompleted` | The chosen absolute local UTF-8 path as a JSON string, or JSON null if the user dismissed the dialog. |
+| `FolderSelectionFailed` | A native chooser failure or timeout with its diagnostic and operation identity. |
 
 Failure kinds are `None`, `Native`, `ScriptException`, `Serialization`,
 `AsyncResult`, `PayloadLimit`, `Timeout` and `Cancelled`. Native diagnostic
@@ -136,6 +139,31 @@ A page may also change its same-document fragment or
 history URL state without loading a new document. Such URL changes are not a
 cancellable document-load request and do not authorize a later document load.
 The navigation policy is not a lock on the page's exact current URL.
+
+## Folder selection
+
+The GTK4 provider has an optional asynchronous folder chooser. Import both
+`nilwebview` and `nilwebview.folder` to use it. A provider with no chooser
+reports an unsupported operation without changing the window. A chooser owns
+the current operation slot until it completes. Continue polling the UI thread
+while the modal is open. Polling checks a five-minute deadline. When it expires,
+the provider dismisses the picker and reports a timeout. The window can open
+another picker. Closing the parent discards the pending result.
+
+The user confirms the folder in the native dialog. No page code can call this
+API, provide the result pathname or receive the selected path directly.
+Applications that request a chooser from web content decide which surfaces
+may request it and verify the operation identity before handling the result.
+Reopen and validate the selected path to obtain filesystem access.
+
+With Xvfb, xdotool and a compatible NIL source build, exercise actual GTK
+selection, dismiss and parent closure in an isolated display:
+
+```sh
+dbus-run-session -- xvfb-run -a python3 tests/desktop/folder_selection.py \
+  --compiler "$NIL_COMPILER" --interpreter "$NIL_INTERPRETER" \
+  --nilstd "$NIL_STD" --provider "$NILWEBVIEW_PROVIDER"
+```
 
 `load-html` supplies no base URI. Relative assets, filesystem navigation,
 downloads and browser-managed popups are outside the initial profile. JavaScript

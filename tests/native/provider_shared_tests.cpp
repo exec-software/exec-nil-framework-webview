@@ -118,6 +118,36 @@ int main(int argc, char **argv) {
     check(number(context, cancelled, "operation") == cancelled_op && number(context, cancelled, "failure_kind") == NILWV_FAILURE_CANCELLED, "policy cancellation completion identified");
     release(context, cancelled);
 
+    const auto folder = context.start(pending, Operation::folder_selection, &out);
+    check(folder > 0 && context.start(pending, Operation::navigation, &out) == 0 && out.code == NILWV_E_BUSY,
+          "folder selection excludes concurrent operations");
+    context.folder_selection_finished(pending, folder + 1, "/wrong");
+    context.poll(pending->id, &out); check(out.number == 0, "wrong folder operation ignored");
+    context.folder_selection_finished(pending, folder, "/tmp/folder λ");
+    auto picked = event(context, pending->id);
+    check(number(context, picked, "kind") == NILWV_EVENT_FOLDER_SELECTION_COMPLETED &&
+          number(context, picked, "operation") == folder &&
+          text(context, picked, "payload_json") == "\"/tmp/folder λ\"", "selected folder JSON and identity");
+    release(context, picked);
+    const auto dismissed = context.start(pending, Operation::folder_selection, &out);
+    context.folder_selection_finished(pending, dismissed, "");
+    picked = event(context, pending->id);
+    check(number(context, picked, "kind") == NILWV_EVENT_FOLDER_SELECTION_COMPLETED &&
+          number(context, picked, "operation") == dismissed &&
+          text(context, picked, "payload_json") == "null", "user dismissal is JSON null");
+    release(context, picked);
+    const auto timed_folder = context.start(pending, Operation::folder_selection, &out);
+    pending->deadline = Clock::now() - std::chrono::milliseconds(1);
+    context.expire_operations();
+    picked = event(context, pending->id);
+    check(number(context, picked, "kind") == NILWV_EVENT_FOLDER_SELECTION_FAILED &&
+          number(context, picked, "operation") == timed_folder &&
+          number(context, picked, "failure_kind") == NILWV_FAILURE_TIMEOUT && !pending->failed,
+          "expired folder selection leaves the parent ready");
+    release(context, picked);
+    context.folder_selection_finished(pending, timed_folder, "/late");
+    context.poll(pending->id, &out); check(out.number == 0, "late folder selection ignored");
+
     for (const auto &encoded : {"j:null", "u:", "j:{\"n\":9007199254740993}", "e:async", "e:serialization", "e:limit", "j:bad"}) {
         const auto op = context.start(pending, Operation::script, &out);
         context.script_finished(pending, op, encoded); const auto snap = event(context, pending->id);

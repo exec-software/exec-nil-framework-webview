@@ -1,0 +1,98 @@
+book nilwebview.tests.folder_selection
+
+read nilwebview
+read nilwebview.folder
+read nil.std.core.option
+read nil.std.core.result
+read nil.std.system.std_sys
+read nil.std.threading
+
+exercise receives surface as Window, mode as text returns number begin paragraph
+    variable active as number is 0
+    repeat forever
+        consider poll-event with surface
+            when Result.Error holding failure then begin block
+                say failure
+                give 1
+            end block
+            when Result.Ok holding pending then consider pending
+                when Option.None then evaluate sleep-ms with 8
+                when Option.Some holding notification then consider notification.kind
+                    when EventKind.Ready then begin block
+                        consider select-folder with surface, "Hidden window must reject selection"
+                            when Result.Ok holding unexpected then give 2
+                            when Result.Error holding expected then say "Hidden parent rejected"
+                        end consider
+                        consider show-window with surface
+                            when Result.Error holding failure then begin block
+                                say failure
+                                give 3
+                            end block
+                            when Result.Ok holding shown then begin block end block
+                        end consider
+                        consider select-folder with surface, "NIL folder selection fixture"
+                            when Result.Error holding failure then begin block
+                                say failure
+                                give 4
+                            end block
+                            when Result.Ok holding picker then set active to picker.id
+                        end consider
+                        consider select-folder with surface, "Second request must be busy"
+                            when Result.Ok holding unexpected then give 5
+                            when Result.Error holding expected then begin block end block
+                        end consider
+                        when mode equals "close" then give 0 end when
+                    end block
+                    when EventKind.FolderSelectionCompleted then begin block
+                        value operation is notification.operation.unwrap with nothing
+                        when operation.id does not equal active or operation.window.handle does not equal surface.handle then give 6 end when
+                        say "PICKED " plus notification.payload-json
+                        give 0
+                    end block
+                    when EventKind.FolderSelectionFailed then begin block
+                        say notification.detail
+                        give 7
+                    end block
+                    when EventKind.InitializationFailed then begin block
+                        say notification.detail
+                        give 8
+                    end block
+                    otherwise begin block end block
+                end consider
+            end consider
+        end consider
+    end repeat
+    give 9
+end paragraph
+
+main returns number begin paragraph
+    value mode is nil.std.system::arg with 1
+    consider configure with (nil.std.system::arg with 0)
+        when Result.Error holding failure then begin block
+            say failure
+            give 10
+        end block
+        when Result.Ok holding capabilities then begin block end block
+    end consider
+    consider create-window with "NIL folder test parent", 720, 480
+        when Result.Error holding failure then begin block
+            say failure
+            give 11
+        end block
+        when Result.Ok holding surface then begin block
+            value status is exercise with surface, mode
+            consider close-window with surface
+                when Result.Error holding failure then begin block
+                    say failure
+                    give 12
+                end block
+                when Result.Ok holding closed then begin block
+                    consider poll-event with surface
+                        when Result.Error holding expected then give status
+                        when Result.Ok holding unexpected then give 13
+                    end consider
+                end block
+            end consider
+        end block
+    end consider
+end paragraph

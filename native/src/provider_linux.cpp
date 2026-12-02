@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 using namespace nilwebview;
@@ -26,11 +27,13 @@ struct LinuxWindow final : Window {
     GtkWindow *shell = nullptr;
     WebKitWebView *view = nullptr;
     WebKitUserContentManager *manager = nullptr;
+    GtkFileChooserNative *folder_dialog = nullptr;
     GCancellable *script_cancel = nullptr;
     GCancellable *fragment_cancel = nullptr;
     std::int64_t fragment_dispatch_operation = 0;
     std::int64_t script_operation = 0;
     std::int64_t navigation_operation = 0;
+    std::int64_t folder_operation = 0;
     bool initializing = true;
     bool initial_policy = false;
     bool policy_cancelled = false;
@@ -48,12 +51,21 @@ struct LinuxWindow final : Window {
             fragment_cancel = nullptr;
         }
     }
+    void close_folder_dialog() noexcept {
+        auto *dialog = std::exchange(folder_dialog, nullptr);
+        folder_operation = 0;
+        if (dialog) {
+            gtk_native_dialog_destroy(GTK_NATIVE_DIALOG(dialog));
+            g_object_unref(dialog);
+        }
+    }
     void cancel_native() noexcept {
         if (stopped) return;
         stopped = true;
         initial_policy = false;
         fragment_navigation = false;
         cancel_fragment_dispatch();
+        close_folder_dialog();
         if (script_cancel) g_cancellable_cancel(script_cancel);
         if (view) webkit_web_view_stop_loading(view);
     }
@@ -93,6 +105,8 @@ struct LinuxContext final : Context {
         for (auto &entry : native_windows) {
             if (auto window = entry.lock()) {
                 if (window->failed || fatal()) window->cancel_native();
+                else if (window->folder_dialog && window->operation != window->folder_operation)
+                    window->close_folder_dialog();
             }
         }
     }
@@ -158,6 +172,38 @@ void connect_signal(gpointer object, const char *name, GCallback function,
     if (!id) throw std::runtime_error("WebKit signal connection failed");
     state.release();
 }
+
+// GtkFileChooserNative preserves the provider's GTK 4.0 compatibility.
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+void folder_dialog_response(GtkNativeDialog *dialog, int response, gpointer data) noexcept {
+    callback(data, [&](LinuxContext &state, const auto &window) {
+        if (!window->folder_dialog || GTK_NATIVE_DIALOG(window->folder_dialog) != dialog) return;
+        const auto operation = window->folder_operation;
+        if (Clock::now() >= window->deadline) {
+            window->close_folder_dialog();
+            state.folder_selection_failed(window, operation, "Folder selection timed out", NILWV_FAILURE_TIMEOUT);
+            return;
+        }
+        if (response == GTK_RESPONSE_ACCEPT) {
+            std::unique_ptr<GFile, decltype(&g_object_unref)> file(
+                gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog)), g_object_unref);
+            std::unique_ptr<char, decltype(&g_free)> native_path(
+                file ? g_file_get_path(file.get()) : nullptr, g_free);
+            std::string path;
+            const bool selected = native_path && g_path_is_absolute(native_path.get()) &&
+                                  copy_native(native_path.get(), path);
+            window->close_folder_dialog();
+            if (selected) state.folder_selection_finished(window, operation, path);
+            else state.folder_selection_failed(window, operation, "Selected folder has no absolute local UTF-8 path");
+            return;
+        }
+        window->close_folder_dialog();
+        if (response == GTK_RESPONSE_CANCEL || response == GTK_RESPONSE_DELETE_EVENT || response == GTK_RESPONSE_CLOSE)
+            state.folder_selection_finished(window, operation, "");
+        else state.folder_selection_failed(window, operation, "Native folder chooser returned an unexpected response");
+    });
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
 
 void load_changed(WebKitWebView *, WebKitLoadEvent event, gpointer data) noexcept {
     callback(data, [&](LinuxContext &state, const auto &window) {
@@ -653,3 +699,32 @@ nilwebview_provider_v1_get_api(std::uint32_t version, std::uint32_t minimum_size
     if (version != NILWV_ABI_V1 || minimum_size > sizeof(nilwv_api_v1)) return nullptr;
     return &api;
 }
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_select_folder(nilwv_context_v1 *context, std::int64_t id,
+                                    nilwv_text_v1 title, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        std::string label;
+        if (!window || !state.read_text(title, label, out)) return;
+        if (!gtk_widget_get_visible(GTK_WIDGET(window->shell))) {
+            state.fail(out, NILWV_E_NOT_READY, "Show the parent WebView before selecting a folder");
+            return;
+        }
+        const auto operation = state.start(window, Operation::folder_selection, out);
+        if (!operation) return;
+        auto *dialog = gtk_file_chooser_native_new(label.empty() ? nullptr : label.c_str(),
+            window->shell, GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, nullptr, nullptr);
+        if (!dialog) {
+            state.reject(window, operation, out, "GTK folder chooser creation failed");
+            return;
+        }
+        window->folder_dialog = dialog;
+        window->folder_operation = operation;
+        connect_signal(dialog, "response", G_CALLBACK(folder_dialog_response), window);
+        gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
+        gtk_native_dialog_show(GTK_NATIVE_DIALOG(dialog));
+    });
+}
+G_GNUC_END_IGNORE_DEPRECATIONS

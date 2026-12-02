@@ -1,0 +1,17 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+note intrinsic "webview.v1.select_folder"
+wv-select-folder receives surface as number, title as text returns Result of number, text
+
+!!! The caller mediates the request. Paths are delivered only to the host
+!!! after the operating system's modal chooser reports a selection.
+public select-folder receives surface as Window, title as text returns Result of Operation, text begin paragraph
+    consider wv-select-folder with surface.handle, title
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding identity then give Result.Ok holding (build nilwebview.Operation with window being surface, id being identity)
+    end consider
+end paragraph

@@ -1,0 +1,27 @@
+/* Optional folder selection extension for the checked WebView provider ABI.
+ * Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
+ */
+#ifndef NILWEBVIEW_FOLDER_V1_H
+#define NILWEBVIEW_FOLDER_V1_H
+#ifndef NILWEBVIEW_PROVIDER_V1_H
+#error "Include the checked WebView provider ABI before folder selection"
+#endif
+
+#define NILWV_FOLDER_SELECTION_TIMEOUT_MS UINT32_C(300000)
+#define NILWV_SELECT_FOLDER_V1_SYMBOL "nilwebview_provider_v1_select_folder"
+
+enum nilwv_folder_selection_event_v1 {
+    NILWV_EVENT_FOLDER_SELECTION_COMPLETED = 11,
+    NILWV_EVENT_FOLDER_SELECTION_FAILED = 12
+};
+
+/* The optional export leaves the base ABI table and capability bits intact.
+ * Only the owning UI thread may call it, with a shown parent window. Returns
+ * a positive operation ID. Emit folder events only after accepting a call.
+ * Completed carries a JSON string with the absolute local path, or JSON null
+ * on user dismissal. Failed carries a failure kind and detail. Closing the
+ * parent discards the operation and any unconsumed result. */
+typedef void (NILWV_CALL *nilwv_select_folder_v1_fn)(
+    nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
+
+#endif

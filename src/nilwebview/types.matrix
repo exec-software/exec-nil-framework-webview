@@ -29,6 +29,8 @@ public EventKind begin choice
     when NavigationRequested
     when CloseRequested
     when ProviderFailed
+    when FolderSelectionCompleted
+    when FolderSelectionFailed
 end choice
 
 public ValueKind begin choice

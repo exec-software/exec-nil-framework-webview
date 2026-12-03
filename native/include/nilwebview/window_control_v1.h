@@ -1,0 +1,42 @@
+/* Optional window controls for the checked WebView provider ABI.
+ * Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
+ */
+#ifndef NILWEBVIEW_WINDOW_CONTROL_V1_H
+#define NILWEBVIEW_WINDOW_CONTROL_V1_H
+#ifndef NILWEBVIEW_PROVIDER_V1_H
+#error "Include the checked WebView provider ABI before window controls"
+#endif
+
+#define NILWV_WINDOW_CONTROL_V1_SYMBOL "nilwebview_provider_v1_window_control"
+
+enum nilwv_window_control_command_v1 {
+    NILWV_WINDOW_QUERY_STATE = 0,
+    NILWV_WINDOW_MINIMIZE = 1,
+    NILWV_WINDOW_MAXIMIZE = 2,
+    NILWV_WINDOW_UNMAXIMIZE = 3,
+    NILWV_WINDOW_FULLSCREEN = 4,
+    NILWV_WINDOW_UNFULLSCREEN = 5,
+    NILWV_WINDOW_KEEP_ABOVE = 6,
+    NILWV_WINDOW_CLEAR_ABOVE = 7,
+    NILWV_WINDOW_DECORATE = 8,
+    NILWV_WINDOW_UNDECORATE = 9
+};
+
+#define NILWV_WINDOW_STATE_MINIMIZED INT64_C(1)
+#define NILWV_WINDOW_STATE_MAXIMIZED INT64_C(2)
+#define NILWV_WINDOW_STATE_FULLSCREEN INT64_C(4)
+#define NILWV_WINDOW_STATE_ABOVE INT64_C(8)
+#define NILWV_WINDOW_STATE_CAN_KEEP_ABOVE INT64_C(16)
+#define NILWV_WINDOW_STATE_DECORATED INT64_C(32)
+#define NILWV_WINDOW_STATE_KNOWN_MASK INT64_C(63)
+
+/* The optional export leaves the base ABI table and capability bits intact.
+ * A snapshot reports observed native state, not pending requests. Changes
+ * return number=1 when accepted. The owner must continue polling and query
+ * again to observe the window manager's decision. A provider may reject an
+ * unavailable control without taking down its context. No event is emitted
+ * specifically for these calls. Normal handle/thread/ready rules apply. */
+typedef void (NILWV_CALL *nilwv_window_control_v1_fn)(
+    nilwv_context_v1 *, int64_t, int64_t, nilwv_result_v1 *);
+
+#endif

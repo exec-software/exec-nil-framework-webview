@@ -1,0 +1,60 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+public WindowStatus begin record
+    field minimized as boolean
+    field maximized as boolean
+    field fullscreen as boolean
+    field always-on-top as boolean
+    field always-on-top-supported as boolean
+    field decorated as boolean
+end record
+
+note intrinsic "webview.v1.window_control"
+wv-window-control receives surface as number, command as number returns Result of number, text
+
+!!! Reports observed state. Keep polling events after requesting a change.
+public window-state receives surface as Window returns Result of WindowStatus, text begin paragraph
+    consider wv-window-control with surface.handle, 0
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding flags then give Result.Ok holding (build nilwebview.WindowStatus with
+            minimized being ((flags remainder 2) equals 1),
+            maximized being (((flags over 2) remainder 2) equals 1),
+            fullscreen being (((flags over 4) remainder 2) equals 1),
+            always-on-top being (((flags over 8) remainder 2) equals 1),
+            always-on-top-supported being (((flags over 16) remainder 2) equals 1),
+            decorated being (((flags over 32) remainder 2) equals 1))
+    end consider
+end paragraph
+
+window-control-accepted receives surface as Window, command as number returns Result of boolean, text begin paragraph
+    consider wv-window-control with surface.handle, command
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding status then give Result.Ok holding (status equals 1)
+    end consider
+end paragraph
+
+public minimize-window receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 1
+end paragraph
+
+public set-window-maximized receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 2 otherwise give 3 end when)
+end paragraph
+
+public set-window-fullscreen receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 4 otherwise give 5 end when)
+end paragraph
+
+!!! Requires a visible window and a window manager that supports the control.
+public set-window-always-on-top receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 6 otherwise give 7 end when)
+end paragraph
+
+!!! Apply before showing the window when an application draws its own frame.
+public set-window-decorated receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 8 otherwise give 9 end when)
+end paragraph

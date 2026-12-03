@@ -1,9 +1,15 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 // GTK4 / WebKitGTK 6 only. Message provenance is deliberately unavailable.
 #include "provider_shared.hpp"
+#include "nilwebview/window_control_v1.h"
 #include <gtk/gtk.h>
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+#include <X11/Xatom.h>
+#include <gdk/x11/gdkx.h>
+#endif
 #include <webkit/webkit.h>
 #include <jsc/jsc.h>
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -22,7 +28,7 @@ void cancel_download(WebKitNetworkSession *, WebKitDownload *download, gpointer)
     webkit_download_cancel(download);
 }
 
-struct LinuxWindow final : Window {
+struct LinuxWindow final : nilwebview::Window {
     std::weak_ptr<LinuxContext> context;
     GtkWindow *shell = nullptr;
     WebKitWebView *view = nullptr;
@@ -692,12 +698,133 @@ const nilwv_api_v1 api = {
     probe, context_create, context_destroy, window_create, show, navigate, load_html,
     evaluate_function, poll, event_number, event_text, release_event, close
 };
+
+bool keep_above_supported(GtkWindow *shell) noexcept {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+    auto *display = gtk_widget_get_display(GTK_WIDGET(shell));
+    return GDK_IS_X11_DISPLAY(display) &&
+        gdk_x11_screen_supports_net_wm_hint(gdk_x11_display_get_screen(display), "_NET_WM_STATE_ABOVE");
+#else
+    (void)shell;
+    return false;
+#endif
+}
+
+bool window_is_above(GdkSurface *surface, bool fallback) noexcept {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+    if (GDK_IS_X11_SURFACE(surface)) {
+        // GTK4 may omit ABOVE in its X11 toplevel flags. The WM maintains the
+        // authoritative property on the client window.
+        auto *gdk_display = gdk_surface_get_display(surface);
+        auto *display = gdk_x11_display_get_xdisplay(gdk_display);
+        gdk_x11_display_error_trap_push(gdk_display);
+        const auto state_atom = XInternAtom(display, "_NET_WM_STATE", False);
+        const auto above_atom = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
+        Atom actual_type = None;
+        int format = 0;
+        unsigned long count = 0, remaining = 0;
+        unsigned char *storage = nullptr;
+        const auto status = XGetWindowProperty(display, gdk_x11_surface_get_xid(surface), state_atom,
+            0, 64, False, XA_ATOM, &actual_type, &format, &count, &remaining, &storage);
+        const auto error = gdk_x11_display_error_trap_pop(gdk_display);
+        bool above = fallback;
+        if (!error && status == Success) {
+            if (actual_type == None) above = false;
+            else if (actual_type == XA_ATOM && format == 32 && storage && count <= 64) {
+                const auto *atoms = reinterpret_cast<const Atom *>(storage);
+                above = std::find(atoms, atoms + count, above_atom) != atoms + count;
+            }
+        }
+        if (storage) XFree(storage);
+        return above;
+    }
+#else
+    (void)surface;
+#endif
+    return fallback;
+}
+
+std::int64_t window_state(GtkWindow *shell) noexcept {
+    auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
+    const auto observed = GDK_IS_TOPLEVEL(surface) ? gdk_toplevel_get_state(GDK_TOPLEVEL(surface))
+                                                   : GdkToplevelState{};
+    std::int64_t state = 0;
+    if (observed & GDK_TOPLEVEL_STATE_MINIMIZED) state |= NILWV_WINDOW_STATE_MINIMIZED;
+    if (observed & GDK_TOPLEVEL_STATE_MAXIMIZED) state |= NILWV_WINDOW_STATE_MAXIMIZED;
+    if (observed & GDK_TOPLEVEL_STATE_FULLSCREEN) state |= NILWV_WINDOW_STATE_FULLSCREEN;
+    const bool can_keep_above = keep_above_supported(shell);
+    bool above = (observed & GDK_TOPLEVEL_STATE_ABOVE) != 0;
+    if (can_keep_above) above = window_is_above(surface, above);
+    if (above) state |= NILWV_WINDOW_STATE_ABOVE;
+    if (can_keep_above) state |= NILWV_WINDOW_STATE_CAN_KEEP_ABOVE;
+    if (gtk_window_get_decorated(shell)) state |= NILWV_WINDOW_STATE_DECORATED;
+    return state;
+}
+
+void request_keep_above(LinuxContext &state, GtkWindow *shell, bool enabled, nilwv_result_v1 *out) {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+    if (keep_above_supported(shell)) {
+        auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
+        if (!GDK_IS_X11_SURFACE(surface) || !gtk_widget_get_visible(GTK_WIDGET(shell))) {
+            state.fail(out, NILWV_E_NOT_READY, "Show the WebView before changing always-on-top");
+            return;
+        }
+        auto *gdk_display = gdk_surface_get_display(surface);
+        auto *display = gdk_x11_display_get_xdisplay(gdk_display);
+        const auto root = RootWindowOfScreen(gdk_x11_screen_get_xscreen(gdk_x11_display_get_screen(gdk_display)));
+        gdk_x11_display_error_trap_push(gdk_display);
+        XEvent request{};
+        request.xclient.type = ClientMessage;
+        request.xclient.window = gdk_x11_surface_get_xid(surface);
+        request.xclient.message_type = XInternAtom(display, "_NET_WM_STATE", False);
+        request.xclient.format = 32;
+        request.xclient.data.l[0] = enabled ? 1 : 0; // EWMH add/remove action.
+        request.xclient.data.l[1] = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
+        request.xclient.data.l[3] = 1; // Request from a normal application.
+        const auto queued = XSendEvent(display, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &request);
+        const auto error = gdk_x11_display_error_trap_pop(gdk_display);
+        if (queued && !error) success(out);
+        else state.fail(out, NILWV_E_NATIVE, "The X11 always-on-top request could not be sent");
+        return;
+    }
+#else
+    (void)shell;
+    (void)enabled;
+#endif
+    state.fail(out, NILWV_E_UNAVAILABLE, "Always-on-top requires an X11 window manager with EWMH support");
+}
 } // namespace
 
 extern "C" NILWV_EXPORT const nilwv_api_v1 *NILWV_CALL
 nilwebview_provider_v1_get_api(std::uint32_t version, std::uint32_t minimum_size) {
     if (version != NILWV_ABI_V1 || minimum_size > sizeof(nilwv_api_v1)) return nullptr;
     return &api;
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id,
+                                    std::int64_t command, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        auto *shell = window->shell;
+        switch (command) {
+        case NILWV_WINDOW_QUERY_STATE: success(out, window_state(shell)); return;
+        case NILWV_WINDOW_MINIMIZE: gtk_window_minimize(shell); break;
+        case NILWV_WINDOW_MAXIMIZE: gtk_window_maximize(shell); break;
+        case NILWV_WINDOW_UNMAXIMIZE: gtk_window_unmaximize(shell); break;
+        case NILWV_WINDOW_FULLSCREEN: gtk_window_fullscreen(shell); break;
+        case NILWV_WINDOW_UNFULLSCREEN: gtk_window_unfullscreen(shell); break;
+        case NILWV_WINDOW_DECORATE: gtk_window_set_decorated(shell, TRUE); break;
+        case NILWV_WINDOW_UNDECORATE: gtk_window_set_decorated(shell, FALSE); break;
+        case NILWV_WINDOW_KEEP_ABOVE:
+        case NILWV_WINDOW_CLEAR_ABOVE:
+            request_keep_above(state, shell, command == NILWV_WINDOW_KEEP_ABOVE, out);
+            return;
+        default: state.fail(out, NILWV_E_ARGUMENT, "Invalid WebView window control command"); return;
+        }
+        success(out);
+    });
 }
 
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS

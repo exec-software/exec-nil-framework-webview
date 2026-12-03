@@ -20,6 +20,28 @@ the application polls events.
 | `close-window(surface: Window)` | `Result of boolean, text` | Invalidate the window and its outstanding operations/events. Closing twice is an error. |
 | `select-folder(surface: Window, title: text)` | `Result of Operation, text` | Open the native modal folder chooser on a shown window. Import `nilwebview.folder`. |
 
+## Window state and controls
+
+Import `nilwebview.window_control` for these optional provider operations.
+They use the same opaque window handle and UI thread as the base API.
+
+| Function | Result | Meaning |
+| --- | --- | --- |
+| `window-state(surface: Window)` | `Result of WindowStatus, text` | Read the native window manager's observed state. |
+| `minimize-window(surface: Window)` | `Result of boolean, text` | Request minimization. `show-window` presents the window again. |
+| `set-window-maximized(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request maximization or restoration. |
+| `set-window-fullscreen(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request entry to or exit from fullscreen. |
+| `set-window-always-on-top(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request keep-above on a shown window with a compatible window manager. |
+| `set-window-decorated(surface: Window, enabled: boolean)` | `Result of boolean, text` | Set the native decoration preference. Apply before showing the window for custom browser chrome. |
+
+`WindowStatus` has boolean fields `minimized`, `maximized`, `fullscreen`,
+`always-on-top`, `always-on-top-supported`, and `decorated`. The decoration
+field reports GTK's configured preference. A successful request
+means the provider accepted it. Continue polling events and query state again
+to see the compositor's decision. The GTK provider reports always-on-top
+support on X11 when the window manager advertises the EWMH above hint. An
+unsupported provider or desktop reports an error for the unavailable request.
+
 `Window.handle` and `Operation.id` are opaque numbers, checked against the
 execution context and lifetime. Do not fabricate them or persist them across
 executions. `Operation.window` identifies its associated window. `PendingEvent`

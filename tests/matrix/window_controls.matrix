@@ -1,0 +1,113 @@
+book nilwebview.tests.window_controls
+
+read nilwebview
+read nilwebview.window_control
+read nil.std.core.option
+read nil.std.core.result
+read nil.std.system.std_sys
+read nil.std.threading
+
+wait-ready receives surface as Window returns boolean begin paragraph
+    repeat for tick from 0 to 600
+        consider poll-event with surface
+            when Result.Error holding failure then begin block
+                say failure
+                give no
+            end block
+            when Result.Ok holding pending then consider pending
+                when Option.None then begin block end block
+                when Option.Some holding notification then consider notification.kind
+                    when EventKind.Ready then give yes
+                    when EventKind.InitializationFailed then begin block
+                        say notification.detail
+                        give no
+                    end block
+                    otherwise begin block end block
+                end consider
+            end consider
+        end consider
+        evaluate sleep-ms with 10
+    end repeat
+    give no
+end paragraph
+
+wait-state receives surface as Window, requested as text, enabled as boolean returns boolean begin paragraph
+    repeat for tick from 0 to 400
+        consider poll-event with surface
+            when Result.Error holding failure then begin block
+                say failure
+                give no
+            end block
+            when Result.Ok holding pending then begin block end block
+        end consider
+        consider window-state with surface
+            when Result.Error holding failure then begin block
+                say failure
+                give no
+            end block
+            when Result.Ok holding observed then begin block
+                variable actual as boolean is observed.minimized
+                when requested equals "maximized" then set actual to observed.maximized end when
+                when requested equals "fullscreen" then set actual to observed.fullscreen end when
+                when requested equals "above" then set actual to observed.always-on-top end when
+                when requested equals "above-supported" then set actual to observed.always-on-top-supported end when
+                when requested equals "decorated" then set actual to observed.decorated end when
+                when actual equals enabled then give yes end when
+            end block
+        end consider
+        evaluate sleep-ms with 10
+    end repeat
+    say "Did not observe requested state for " plus requested
+    give no
+end paragraph
+
+exercise receives surface as Window, managed as boolean returns number begin paragraph
+    when not (wait-ready with surface) then give 1 end when
+    when (set-window-decorated with surface, no).is-error with nothing then give 25 end when
+    when not (wait-state with surface, "decorated", no) then give 26 end when
+    when (show-window with surface).is-error with nothing then give 2 end when
+    when (set-window-decorated with surface, yes).is-error with nothing then give 27 end when
+    when not (wait-state with surface, "decorated", yes) then give 28 end when
+    when not (wait-state with surface, "above-supported", managed) then give 3 end when
+    when not managed then
+        when (set-window-always-on-top with surface, yes).is-ok with nothing then give 4 end when
+        say "Unavailable always-on-top reported gracefully"
+        give 0
+    end when
+    when (set-window-maximized with surface, yes).is-error with nothing then give 5 end when
+    when not (wait-state with surface, "maximized", yes) then give 6 end when
+    when (set-window-maximized with surface, no).is-error with nothing then give 7 end when
+    when not (wait-state with surface, "maximized", no) then give 8 end when
+    when (set-window-fullscreen with surface, yes).is-error with nothing then give 9 end when
+    when not (wait-state with surface, "fullscreen", yes) then give 10 end when
+    when (set-window-fullscreen with surface, no).is-error with nothing then give 11 end when
+    when not (wait-state with surface, "fullscreen", no) then give 12 end when
+    when (set-window-always-on-top with surface, yes).is-error with nothing then give 13 end when
+    when not (wait-state with surface, "above", yes) then give 14 end when
+    when (set-window-always-on-top with surface, no).is-error with nothing then give 15 end when
+    when not (wait-state with surface, "above", no) then give 16 end when
+    when (minimize-window with surface).is-error with nothing then give 17 end when
+    when not (wait-state with surface, "minimized", yes) then give 18 end when
+    when (show-window with surface).is-error with nothing then give 19 end when
+    when not (wait-state with surface, "minimized", no) then give 20 end when
+    say "Observed all window controls under an EWMH window manager"
+    give 0
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value mode is nil.std.system::arg with 1
+    when (configure with provider).is-error with nothing then give 21 end when
+    consider create-window with "NIL window control fixture", 720, 480
+        when Result.Error holding failure then begin block
+            say failure
+            give 22
+        end block
+        when Result.Ok holding surface then begin block
+            value status is exercise with surface, (mode equals "managed-x11")
+            when (close-window with surface).is-error with nothing then give 23 end when
+            when (window-state with surface).is-ok with nothing then give 24 end when
+            give status
+        end block
+    end consider
+end paragraph

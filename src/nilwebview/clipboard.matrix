@@ -24,3 +24,13 @@ public set-clipboard-text receives surface as Window, contents as text returns R
         when Result.Error holding failure then give nil.std.core::Result.Error holding failure
     end consider
 end paragraph
+
+!!! Revoke the window's last native clipboard text if this window still owns
+!!! that copy and its bytes equal expected. A live hidden window can clear
+!!! a copy it previously made. Older providers return false.
+public clear-clipboard-text-if-owned receives surface as Window, expected as text returns Result of boolean, text begin paragraph
+    consider wv-clipboard with surface.handle, 3, expected
+        when Result.Ok holding cleared then give nil.std.core::Result.Ok holding (cleared equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

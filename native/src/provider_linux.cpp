@@ -34,6 +34,42 @@ namespace {
 using namespace nilwebview;
 struct LinuxContext;
 
+// Revoking this provider must never replace the desktop selection. GDK learns
+// about an external owner's write asynchronously, on both X11 and Wayland.
+struct NilwvClipboardText {
+    GdkContentProvider parent;
+    char *contents;
+};
+
+struct NilwvClipboardTextClass {
+    GdkContentProviderClass parent;
+};
+
+G_DEFINE_TYPE(NilwvClipboardText, nilwv_clipboard_text, GDK_TYPE_CONTENT_PROVIDER)
+
+void nilwv_clipboard_text_init(NilwvClipboardText *) {}
+
+void nilwv_clipboard_text_class_init(NilwvClipboardTextClass *klass) {
+    G_OBJECT_CLASS(klass)->finalize = [](GObject *object) {
+        auto *text = reinterpret_cast<NilwvClipboardText *>(object);
+        g_free(text->contents);
+        G_OBJECT_CLASS(nilwv_clipboard_text_parent_class)->finalize(object);
+    };
+    auto *provider_class = GDK_CONTENT_PROVIDER_CLASS(klass);
+    provider_class->ref_formats = [](GdkContentProvider *) {
+        return gdk_content_formats_new_for_gtype(G_TYPE_STRING);
+    };
+    provider_class->get_value = [](GdkContentProvider *provider, GValue *value, GError **error) -> gboolean {
+        if (!G_VALUE_HOLDS_STRING(value)) {
+            g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Clipboard content is text");
+            return false;
+        }
+        const auto *text = reinterpret_cast<NilwvClipboardText *>(provider);
+        g_value_set_string(value, text->contents ? text->contents : "");
+        return true;
+    };
+}
+
 void cancel_download(WebKitNetworkSession *, WebKitDownload *download, gpointer) noexcept {
     // WebKit's unhandled default writes to the personal Downloads directory.
     // Downloads are outside this ABI; cancel before a destination is selected.
@@ -48,6 +84,7 @@ struct LinuxWindow final : nilwebview::Window {
     WebKitUserContentManager *manager = nullptr;
     GtkCssProvider *transparent_style = nullptr;
     GdkRGBA original_background{};
+    GWeakRef clipboard_content;
     std::unique_ptr<ClientChrome> client_chrome;
     std::unique_ptr<WebInspector> inspector;
     std::unique_ptr<SpellMenu> spelling;
@@ -70,6 +107,8 @@ struct LinuxWindow final : nilwebview::Window {
     std::string microphone_uri;
     Clock::time_point microphone_deadline;
     std::int64_t microphone_state = NILWV_MICROPHONE_IDLE;
+
+    LinuxWindow() { g_weak_ref_init(&clipboard_content, nullptr); }
 
     bool has_microphone_lease() const noexcept {
         return microphone_state == NILWV_MICROPHONE_ARMED || microphone_state == NILWV_MICROPHONE_GRANTED;
@@ -143,7 +182,10 @@ struct LinuxWindow final : nilwebview::Window {
         if (shell) { g_object_unref(shell); shell = nullptr; }
         if (manager) { g_object_unref(manager); manager = nullptr; }
     }
-    ~LinuxWindow() override { shutdown(); }
+    ~LinuxWindow() override {
+        shutdown();
+        g_weak_ref_clear(&clipboard_content);
+    }
 };
 
 struct LinuxContext final : Context {
@@ -1337,18 +1379,48 @@ nilwebview_provider_v1_clipboard(nilwv_context_v1 *context, std::int64_t id, std
             state.fail(out, NILWV_E_NOT_READY, "Show the owner window before writing to the native clipboard");
             return;
         }
-        GValue value = G_VALUE_INIT;
-        g_value_init(&value, G_TYPE_STRING);
-        g_value_set_string(&value, contents.c_str());
-        auto *provider = gdk_content_provider_new_for_value(&value);
-        g_value_unset(&value);
-        const bool accepted = provider && gdk_clipboard_set_content(clipboard, provider);
-        g_clear_object(&provider);
+        auto *provider = static_cast<NilwvClipboardText *>(g_object_new(nilwv_clipboard_text_get_type(), nullptr));
+        provider->contents = g_strdup(contents.c_str());
+        const bool accepted = gdk_clipboard_set_content(clipboard, GDK_CONTENT_PROVIDER(provider));
+        if (accepted) g_weak_ref_set(&window->clipboard_content, G_OBJECT(provider));
+        g_object_unref(provider);
         if (!accepted) {
             state.fail(out, NILWV_E_NATIVE, "The native clipboard could not accept the text");
             return;
         }
         success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_clear_clipboard_text(nilwv_context_v1 *context, std::int64_t id,
+                                            nilwv_text_v1 expected, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        if (expected.size > NILWV_CLIPBOARD_MAX_TEXT_BYTES) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid clipboard text length");
+            return;
+        }
+        std::string contents;
+        if (!state.read_text(expected, contents, out)) return;
+        // A live GTK window retains its display when hidden, even if its
+        // native surface has been dropped by the compositor.
+        auto *display = gtk_widget_get_display(GTK_WIDGET(window->shell));
+        auto *clipboard = display && !gdk_display_is_closed(display) ? gdk_display_get_clipboard(display) : nullptr;
+        auto *current = clipboard ? gdk_clipboard_get_content(clipboard) : nullptr;
+        auto *owned = static_cast<GObject *>(g_weak_ref_get(&window->clipboard_content));
+        bool cleared = false;
+        if (owned && current && G_OBJECT(current) == owned) {
+            auto *text = reinterpret_cast<NilwvClipboardText *>(owned);
+            if (text->contents && contents == text->contents) {
+                g_clear_pointer(&text->contents, g_free);
+                g_weak_ref_set(&window->clipboard_content, nullptr);
+                cleared = true;
+            }
+        }
+        g_clear_object(&owned);
+        success(out, cleared ? 1 : 0);
     });
 }
 

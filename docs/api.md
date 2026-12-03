@@ -106,6 +106,8 @@ the session locale’s installed UTF-8 Hunspell dictionary and offers correction
 in the native right-click menu. It accepts a physical secondary-button event on
 the exact top-level document and applies a suggestion through the WebView’s
 editor so the application receives its usual input event.
+Ctrl+Z undoes edits in these textareas. Ctrl+Shift+Z or Ctrl+Y redoes them
+through WebKit’s edit history.
 
 This capability is optional. Linux distributions need the Hunspell 1.7 runtime
 and an installed dictionary for the session locale. The provider looks in

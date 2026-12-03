@@ -19,7 +19,8 @@ constexpr unsigned max_suggestions = 8;
 constexpr char script[] = R"JS(
 (() => {
     const send = window.webkit.messageHandlers.nilwebviewSpelling;
-    const isEditor = target => target instanceof HTMLTextAreaElement &&
+    const address = location.href;
+    const isEditor = target => location.href === address && target instanceof HTMLTextAreaElement &&
         target.hasAttribute('data-nil-webview-spelling') && target.spellcheck &&
         !target.disabled && !target.readOnly;
     let pending, generation = 0;
@@ -45,6 +46,17 @@ constexpr char script[] = R"JS(
             break;
         }
     }, true);
+    // GTK WebKit can deliver these keys without binding them to its editing
+    // commands. Use the editor's existing history after page handlers run.
+    addEventListener('keydown', event => {
+        if (!event.isTrusted || event.defaultPrevented || event.isComposing ||
+            !event.ctrlKey || event.altKey || event.metaKey || !isEditor(event.target) ||
+            document.activeElement !== event.target) return;
+        const key = event.key.toLowerCase();
+        const command = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') :
+            key === 'y' && !event.shiftKey ? 'redo' : '';
+        if (command && document.execCommand(command)) event.preventDefault();
+    });
     globalThis.nilwebviewApplySpelling = (id, correction) => {
         const current = pending;
         pending = undefined;

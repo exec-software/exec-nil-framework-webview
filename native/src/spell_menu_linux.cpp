@@ -213,10 +213,12 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
                 WEBKIT_CONTEXT_MENU_ACTION_NO_GUESSES_FOUND));
             return;
         }
+        unsigned index = 0;
         for (auto word = choices->rbegin(); word != choices->rend(); ++word) {
             auto action = std::make_unique<Action>(Action{weak_from_this(), target->id, active, *word});
+            const auto name = "nilwebview-correct-spelling-" + std::to_string(index++);
             const std::unique_ptr<GSimpleAction, decltype(&g_object_unref)> native_action(
-                g_simple_action_new("nilwebview-correct-spelling", nullptr), g_object_unref);
+                g_simple_action_new(name.c_str(), nullptr), g_object_unref);
             g_signal_connect_data(native_action.get(), "activate",
                 G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer data) {
                     const auto &action = *static_cast<Action *>(data);

@@ -108,6 +108,7 @@ struct LinuxWindow final : nilwebview::Window {
     std::string requested_uri;
     std::string microphone_uri;
     Clock::time_point microphone_deadline;
+    std::chrono::milliseconds microphone_duration{NILWV_MICROPHONE_RECORD_MS};
     std::int64_t microphone_state = NILWV_MICROPHONE_IDLE;
 
     LinuxWindow() { g_weak_ref_init(&clipboard_content, nullptr); }
@@ -364,7 +365,7 @@ gboolean permission_request(WebKitWebView *, WebKitPermissionRequest *request, g
             webkit_user_media_permission_is_for_video_device(media) ||
             webkit_user_media_permission_is_for_display_device(media)) return;
         window->microphone_state = NILWV_MICROPHONE_GRANTED;
-        window->microphone_deadline = Clock::now() + std::chrono::milliseconds(NILWV_MICROPHONE_RECORD_MS);
+        window->microphone_deadline = Clock::now() + window->microphone_duration;
         allow = true;
     });
     if (allow) webkit_permission_request_allow(request);
@@ -1160,7 +1161,8 @@ nilwebview_provider_v1_microphone(nilwv_context_v1 *context, std::int64_t id,
             success(out, window->microphone_state);
             return;
         }
-        if (command != NILWV_MICROPHONE_ARM || argument.size > NILWV_MICROPHONE_URI_MAX_BYTES) {
+        if ((command != NILWV_MICROPHONE_ARM && command != NILWV_MICROPHONE_ARM_SESSION) ||
+            argument.size > NILWV_MICROPHONE_URI_MAX_BYTES) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid microphone lease action or document");
             return;
         }
@@ -1191,6 +1193,8 @@ nilwebview_provider_v1_microphone(nilwv_context_v1 *context, std::int64_t id,
         webkit_settings_set_enable_mock_capture_devices(settings, TRUE);
 #endif
         webkit_settings_set_enable_media_stream(settings, TRUE);
+        window->microphone_duration = std::chrono::milliseconds(command == NILWV_MICROPHONE_ARM_SESSION
+            ? NILWV_MICROPHONE_SESSION_MS : NILWV_MICROPHONE_RECORD_MS);
         window->microphone_state = NILWV_MICROPHONE_ARMED;
         window->microphone_deadline = Clock::now() + std::chrono::milliseconds(NILWV_MICROPHONE_PROMPT_MS);
         success(out, window->microphone_state);

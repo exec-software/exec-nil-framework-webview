@@ -10,6 +10,7 @@
 #define NILWV_WINDOW_CONTROL_V1_SYMBOL "nilwebview_provider_v1_window_control"
 #define NILWV_CONFIGURE_MODAL_V1_SYMBOL "nilwebview_provider_v1_configure_modal"
 #define NILWV_CONFIGURE_CHROME_V1_SYMBOL "nilwebview_provider_v1_configure_chrome"
+#define NILWV_CONFIGURE_INSPECTOR_V1_SYMBOL "nilwebview_provider_v1_configure_inspector"
 #define NILWV_WINDOW_BOUNDS_V1_SYMBOL "nilwebview_provider_v1_window_bounds"
 
 enum nilwv_window_control_command_v1 {
@@ -60,6 +61,18 @@ typedef void (NILWV_CALL *nilwv_configure_modal_v1_fn)(
  * the first presentation. The provider retains authority over native input. */
 typedef void (NILWV_CALL *nilwv_configure_chrome_v1_fn)(
     nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
+
+enum nilwv_window_inspector_mode_v1 {
+    NILWV_WINDOW_INSPECTOR_TOGGLE = 0,
+    NILWV_WINDOW_INSPECTOR_TOGGLE_AND_DOCK = 1
+};
+
+/* Installs focused native inspector shortcuts for one exact trusted document
+ * URI before it is shown. The mode chooses whether the dock shortcuts are
+ * provided. There is no page-driven command or remote inspector endpoint.
+ * The base provider table is unchanged. */
+typedef void (NILWV_CALL *nilwv_configure_inspector_v1_fn)(
+    nilwv_context_v1 *, int64_t, int64_t, nilwv_text_v1, nilwv_result_v1 *);
 
 /* A rectangle uses logical screen coordinates and client dimensions. All
  * four inputs zero request the current bounds as a JSON object. Zero x/y

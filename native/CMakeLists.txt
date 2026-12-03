@@ -52,7 +52,8 @@ if(NILWEBVIEW_BUILD_PROVIDER)
         pkg_check_modules(X11 IMPORTED_TARGET x11)
         function(add_linux_webkit_provider target)
             add_library(${target} SHARED src/provider_linux.cpp src/client_chrome_linux.cpp
-                src/isolated_preview_linux.cpp src/preview_network_linux.cpp src/desktop_tray_linux.cpp)
+                src/isolated_preview_linux.cpp src/preview_network_linux.cpp src/desktop_tray_linux.cpp
+                src/web_inspector_linux.cpp)
             target_link_libraries(${target} PRIVATE PkgConfig::GTK4 PkgConfig::WEBKIT6 nilwebview_shared)
             if(X11_FOUND)
                 target_link_libraries(${target} PRIVATE PkgConfig::X11)

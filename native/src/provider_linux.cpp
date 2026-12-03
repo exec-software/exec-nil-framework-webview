@@ -4,6 +4,7 @@
 #include "client_chrome_linux.hpp"
 #include "desktop_tray_linux.hpp"
 #include "isolated_preview_linux.hpp"
+#include "web_inspector_linux.hpp"
 #include "nilwebview/preview_v1.h"
 #include "nilwebview/tray_v1.h"
 #include "nilwebview/window_control_v1.h"
@@ -45,6 +46,7 @@ struct LinuxWindow final : nilwebview::Window {
     GtkCssProvider *transparent_style = nullptr;
     GdkRGBA original_background{};
     std::unique_ptr<ClientChrome> client_chrome;
+    std::unique_ptr<WebInspector> inspector;
     std::unique_ptr<IsolatedPreview> preview;
     GtkFileChooserNative *chooser_dialog = nullptr;
     GCancellable *script_cancel = nullptr;
@@ -110,6 +112,7 @@ struct LinuxWindow final : nilwebview::Window {
     void cancel_native() noexcept {
         if (stopped) return;
         stopped = true;
+        if (inspector) inspector->close();
         revoke_microphone();
         initial_policy = false;
         fragment_navigation = false;
@@ -122,6 +125,7 @@ struct LinuxWindow final : nilwebview::Window {
         cancel_native();
         g_clear_object(&transparent_style);
         client_chrome.reset();
+        inspector.reset();
         preview.reset();
         if (manager) {
             webkit_user_content_manager_unregister_script_message_handler(manager, "nilwebview", nullptr);
@@ -268,6 +272,7 @@ void load_changed(WebKitWebView *, WebKitLoadEvent event, gpointer data) noexcep
         if (event == WEBKIT_LOAD_STARTED) {
             if (window->has_microphone_lease()) window->revoke_microphone();
             if (window->client_chrome) window->client_chrome->document_changed();
+            if (window->inspector) window->inspector->close();
             window->load_started = true;
             window->fragment_navigation = false;
             return;
@@ -318,12 +323,14 @@ void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept
     callback(data, [](LinuxContext &, const auto &window) {
         window->check_microphone();
         if (window->client_chrome) window->client_chrome->document_uri_changed();
+        if (window->inspector) window->inspector->document_uri_changed();
     });
 }
 
 void window_unmapped(GtkWidget *, gpointer data) noexcept {
     callback(data, [](LinuxContext &, const auto &window) {
         if (window->has_microphone_lease()) window->revoke_microphone();
+        if (window->inspector) window->inspector->close();
     });
 }
 
@@ -1251,6 +1258,25 @@ nilwebview_provider_v1_configure_chrome(nilwv_context_v1 *context, std::int64_t 
             return;
         }
         window->client_chrome = std::move(chrome);
+        success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_configure_inspector(nilwv_context_v1 *context, std::int64_t id, std::int64_t mode,
+                                          nilwv_text_v1 document, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        std::string uri;
+        if (!window || !state.read_text(document, uri, out, false)) return;
+        if ((mode != NILWV_WINDOW_INSPECTOR_TOGGLE && mode != NILWV_WINDOW_INSPECTOR_TOGGLE_AND_DOCK) ||
+            uri.size() > 2048 || !navigation_uri(uri) || uri.find('#') != std::string::npos ||
+            gtk_widget_get_visible(GTK_WIDGET(window->shell)) || window->inspector || window->preview) {
+            state.fail(out, NILWV_E_ARGUMENT, "Configure inspector shortcuts once for a trusted document before showing it");
+            return;
+        }
+        window->inspector = std::make_unique<WebInspector>(window->view, std::move(uri),
+                                                           mode == NILWV_WINDOW_INSPECTOR_TOGGLE_AND_DOCK);
         success(out);
     });
 }

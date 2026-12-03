@@ -85,6 +85,19 @@ execution context and lifetime. Do not fabricate them or persist them across
 executions. `Operation.window` identifies its associated window. `PendingEvent`
 is an alias for `Option of Event`.
 
+## Local Web Inspector
+
+Import `nilwebview.inspector` and call
+`configure-inspector-shortcuts(surface: Window, address: text, dock-keys: boolean)`
+after `Ready` and before showing the window. It returns
+`Result of boolean, text`. The Linux provider handles F12 and Ctrl+Shift+I
+while the exact trusted document has keyboard focus. When `dock-keys` is true,
+Ctrl+Shift+J and Alt+Shift+D open the inspector and request attachment when
+the view has room. WebKit manages the inspector and chooses its layout.
+The controls are local native input. Developer extras are enabled while the
+inspector is open, and it closes on navigation, hiding, or window teardown.
+Other providers can report that this optional capability is unavailable.
+
 ## Isolated loopback preview
 
 Import `nilwebview.preview` for an isolated browser within an owned WebView

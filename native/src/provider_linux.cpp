@@ -11,6 +11,7 @@
 #include "nilwebview/window_control_v1.h"
 #include "nilwebview/microphone_v1.h"
 #include "nilwebview/spelling_v1.h"
+#include "nilwebview/clipboard_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
 #include <X11/Xatom.h>
@@ -1306,6 +1307,47 @@ nilwebview_provider_v1_configure_spelling(nilwv_context_v1 *context, std::int64_
             return;
         }
         window->spelling = std::move(spelling);
+        success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_clipboard(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
+                                 nilwv_text_v1 argument, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        if ((command != NILWV_CLIPBOARD_SUPPORTED && command != NILWV_CLIPBOARD_SET_TEXT) ||
+            (command == NILWV_CLIPBOARD_SUPPORTED && argument.size != 0) ||
+            argument.size > NILWV_CLIPBOARD_MAX_TEXT_BYTES) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid clipboard command or text length");
+            return;
+        }
+        auto *widget = GTK_WIDGET(window->shell);
+        auto *surface = gtk_widget_get_mapped(widget) ? gtk_native_get_surface(GTK_NATIVE(window->shell)) : nullptr;
+        auto *display = surface && !gdk_surface_is_destroyed(surface) ? gdk_surface_get_display(surface) : nullptr;
+        auto *clipboard = display ? gdk_display_get_clipboard(display) : nullptr;
+        if (command == NILWV_CLIPBOARD_SUPPORTED) {
+            success(out, clipboard ? 1 : 0);
+            return;
+        }
+        std::string contents;
+        if (!state.read_text(argument, contents, out)) return;
+        if (!clipboard) {
+            state.fail(out, NILWV_E_NOT_READY, "Show the owner window before writing to the native clipboard");
+            return;
+        }
+        GValue value = G_VALUE_INIT;
+        g_value_init(&value, G_TYPE_STRING);
+        g_value_set_string(&value, contents.c_str());
+        auto *provider = gdk_content_provider_new_for_value(&value);
+        g_value_unset(&value);
+        const bool accepted = provider && gdk_clipboard_set_content(clipboard, provider);
+        g_clear_object(&provider);
+        if (!accepted) {
+            state.fail(out, NILWV_E_NATIVE, "The native clipboard could not accept the text");
+            return;
+        }
         success(out);
     });
 }

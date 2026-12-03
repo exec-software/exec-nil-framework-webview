@@ -1,0 +1,26 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+@intrinsic("webview.v1.clipboard")
+wv-clipboard receives handle as number, command as number, contents as text returns Result of number, text
+
+!!! The live, mapped window can write text to its native display clipboard.
+!!! Providers without the optional write operation return false.
+public clipboard-supported receives surface as Window returns Result of boolean, text begin paragraph
+    consider wv-clipboard with surface.handle, 1, ""
+        when Result.Ok holding available then give nil.std.core::Result.Ok holding (available equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph
+
+!!! Write bounded UTF-8 text to the window's native clipboard. The text is
+!!! delivered directly to the display toolkit, never to the page.
+public set-clipboard-text receives surface as Window, contents as text returns Result of boolean, text begin paragraph
+    consider wv-clipboard with surface.handle, 2, contents
+        when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

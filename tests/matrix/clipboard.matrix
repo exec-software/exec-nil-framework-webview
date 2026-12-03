@@ -1,0 +1,102 @@
+book nilwebview.tests.clipboard
+
+read nilwebview
+read nilwebview.clipboard
+read nil.std.core.option
+read nil.std.core.result
+read nil.std.system.std_sys
+read nil.std.text
+read nil.std.threading
+
+constant fixture-page as text is begin text
+    <!doctype html><title>NIL Clipboard fixture</title>
+    <style>body { margin: 0; display: grid; place-items: center; min-height: 100vh; }
+    button { min-width: 320px; min-height: 160px; }</style>
+    <button onclick="window.nilwebview.post('copy')">Copy synthetic fixture</button>
+end text
+
+constant fixture-text as text is begin text
+    Private native clipboard fixture.
+    Unicode validation: λ ☀
+end text
+
+wait-for receives surface as Window, event-name as text returns boolean begin paragraph
+    repeat for tick from 0 to 1000
+        consider poll-event with surface
+            when Result.Error holding failure then begin block
+                say failure
+                give no
+            end block
+            when Result.Ok holding pending then consider pending
+                when Option.None then begin block end block
+                when Option.Some holding notification then consider notification.kind
+                    when EventKind.Ready then begin block
+                        when event-name equals "ready" then give yes end when
+                    end block
+                    when EventKind.NavigationCompleted then begin block
+                        when event-name equals "navigate" then give yes end when
+                    end block
+                    when EventKind.PageMessage then begin block
+                        when event-name equals "copy" and notification.payload-json equals (quote plus "copy" plus quote) then give yes end when
+                    end block
+                    when EventKind.InitializationFailed then give no
+                    when EventKind.NavigationFailed then give no
+                    otherwise begin block end block
+                end consider
+            end consider
+        end consider
+        evaluate sleep-ms with 10
+    end repeat
+    give no
+end paragraph
+
+exercise receives primary as Window, older as boolean returns number begin paragraph
+    when not (wait-for with primary, "ready") then give 1 end when
+    value available is clipboard-supported with primary
+    when not (available.is-ok with nothing) or (available.unwrap with nothing) then give 2 end when
+    when (set-clipboard-text with primary, fixture-text).is-ok with nothing then give 3 end when
+    when (load-html with primary, fixture-page).is-error with nothing or not (wait-for with primary, "navigate") then give 4 end when
+    when (show-window with primary).is-error with nothing then give 5 end when
+    when older then
+        value missing is clipboard-supported with primary
+        when not (missing.is-ok with nothing) or (missing.unwrap with nothing) then give 6 end when
+        when (set-clipboard-text with primary, fixture-text).is-ok with nothing then give 7 end when
+        evaluate close-window with primary
+        say "Provider without optional clipboard support remained usable."
+        give 0
+    end when
+    say "Clipboard fixture ready."
+    when not (wait-for with primary, "copy") then give 8 end when
+    value supported is clipboard-supported with primary
+    when not (supported.is-ok with nothing) or not (supported.unwrap with nothing) then give 9 end when
+    value written is set-clipboard-text with primary, fixture-text
+    when not (written.is-ok with nothing) or not (written.unwrap with nothing) then give 10 end when
+
+    value wrong is build Window with handle being (primary.handle plus 1000000)
+    when (set-clipboard-text with wrong, "invalid owner must not overwrite").is-ok with nothing then give 11 end when
+    value embedded is "prefix" plus (nil.std.text::from-byte with 0) plus "suffix"
+    when (set-clipboard-text with primary, embedded).is-ok with nothing then give 12 end when
+    when (set-clipboard-text with primary, (nil.std.text::from-byte with 255)).is-ok with nothing then give 13 end when
+    when (set-clipboard-text with primary, (nil.std.text::repeat with "x", 65537)).is-ok with nothing then give 14 end when
+    say "Clipboard fixture wrote synthetic text."
+    repeat for tick from 0 to 600
+        evaluate poll-event with primary
+        evaluate sleep-ms with 10
+    end repeat
+    evaluate close-window with primary
+    when (set-clipboard-text with primary, fixture-text).is-ok with nothing then give 15 end when
+    give 0
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value older is (nil.std.system::arg-count with nothing) is greater than 1 and (nil.std.system::arg with 1) equals "older"
+    when (configure with provider).is-error with nothing then give 16 end when
+    consider create-window with "NIL Clipboard fixture", 480, 300
+        when Result.Ok holding primary then give exercise with primary, older
+        when Result.Error holding failure then begin block
+            say failure
+            give 17
+        end block
+    end consider
+end paragraph

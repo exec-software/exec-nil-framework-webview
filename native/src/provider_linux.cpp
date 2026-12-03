@@ -3,6 +3,7 @@
 #include "provider_shared.hpp"
 #include "client_chrome_linux.hpp"
 #include "desktop_tray_linux.hpp"
+#include "graphics_linux.hpp"
 #include "isolated_preview_linux.hpp"
 #include "web_inspector_linux.hpp"
 #include "spell_menu_linux.hpp"
@@ -12,6 +13,7 @@
 #include "nilwebview/microphone_v1.h"
 #include "nilwebview/spelling_v1.h"
 #include "nilwebview/clipboard_v1.h"
+#include "nilwebview/graphics_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
 #include <X11/Xatom.h>
@@ -193,6 +195,8 @@ struct LinuxContext final : Context {
     std::array<std::weak_ptr<LinuxWindow>, NILWV_MAX_WINDOWS> native_windows;
     std::shared_ptr<DesktopTray> tray;
     std::int64_t tray_window = 0;
+    bool window_created = false;
+    bool disable_acceleration = false;
 
     LinuxContext() : network(webkit_network_session_new_ephemeral()) {
         if (!network) throw std::runtime_error("WebKit ephemeral session creation failed");
@@ -629,6 +633,7 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
         auto window = std::make_shared<LinuxWindow>();
         window->context = context->state;
         if (!state.add_window(window, out)) return;
+        state.window_created = true;
         try {
             state.remember(window);
             window->shell = GTK_WINDOW(gtk_window_new());
@@ -646,8 +651,9 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
             if (!script) throw std::runtime_error("WebKit message bridge creation failed");
             webkit_user_content_manager_add_script(window->manager, script);
             webkit_user_script_unref(script);
+            const auto settings = software_graphics_settings(state.disable_acceleration);
             window->view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "network-session", state.network,
-                                                       "user-content-manager", window->manager, nullptr));
+                "user-content-manager", window->manager, "settings", settings.get(), nullptr));
             if (!window->view) throw std::runtime_error("WebKit view creation failed");
             g_object_ref_sink(window->view);
             // A different view or a previously authorized origin cannot start
@@ -1124,6 +1130,18 @@ nilwebview_provider_v1_get_api(std::uint32_t version, std::uint32_t minimum_size
     return &api;
 }
 
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_disable_graphics_acceleration(nilwv_context_v1 *context, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        if (state.window_created) {
+            state.fail(out, NILWV_E_BUSY, "WebView graphics policy requires configuration before the first window");
+            return;
+        }
+        state.disable_acceleration = true;
+        success(out);
+    });
+}
+
 #ifdef NILWV_TEST_MOCK_CAPTURE
 // Native fixtures check this symbol before starting the renderer.
 extern "C" NILWV_EXPORT int NILWV_CALL nilwebview_fixture_uses_mock_capture() { return 1; }
@@ -1502,7 +1520,8 @@ nilwebview_provider_v1_preview(nilwv_context_v1 *context, std::int64_t id, std::
             state.fail(out, NILWV_E_ARGUMENT, "Invalid preview command argument");
             return;
         }
-        if (!window->preview) window->preview = std::make_unique<IsolatedPreview>(window->overlay);
+        if (!window->preview)
+            window->preview = std::make_unique<IsolatedPreview>(window->overlay, state.disable_acceleration);
         auto &preview = *window->preview;
         switch (command) {
         case NILWV_PREVIEW_OPEN: {

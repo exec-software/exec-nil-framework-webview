@@ -1,0 +1,15 @@
+book nilwebview.graphics
+
+read nil.std.core.result
+
+@intrinsic("webview.v1.disable_graphics_acceleration")
+wv-disable-graphics-acceleration returns Result of number, text
+
+!!! Apply software graphics and disable WebGL after selecting the provider
+!!! and before creating its first window. Providers may report unavailable.
+public disable-graphics-acceleration returns Result of boolean, text begin paragraph
+    consider wv-disable-graphics-acceleration with nothing
+        when Result.Ok holding accepted then give Result.Ok holding (accepted equals 1)
+        when Result.Error holding failure then give Result.Error holding failure
+    end consider
+end paragraph

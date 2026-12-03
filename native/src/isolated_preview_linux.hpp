@@ -11,7 +11,7 @@ namespace nilwebview {
 
 class IsolatedPreview {
 public:
-    explicit IsolatedPreview(GtkOverlay *overlay);
+    IsolatedPreview(GtkOverlay *overlay, bool disable_acceleration);
     ~IsolatedPreview();
     IsolatedPreview(const IsolatedPreview &) = delete;
     IsolatedPreview &operator=(const IsolatedPreview &) = delete;
@@ -32,6 +32,7 @@ private:
     bool position(GtkWidget *child, GdkRectangle *allocation) const noexcept;
 
     GtkOverlay *overlay_;
+    const bool disable_acceleration_;
     gulong layout_handler_{};
     WebKitWebView *view_ = nullptr;
     PreviewNetwork network_;

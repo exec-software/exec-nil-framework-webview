@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 #include "isolated_preview_linux.hpp"
+#include "graphics_linux.hpp"
 #include "provider_shared.hpp"
 #include <algorithm>
 #include <array>
@@ -37,7 +38,8 @@ std::string bounded(const char *value, std::size_t maximum) {
 }
 } // namespace
 
-IsolatedPreview::IsolatedPreview(GtkOverlay *overlay) : overlay_(overlay) {
+IsolatedPreview::IsolatedPreview(GtkOverlay *overlay, bool disable_acceleration)
+    : overlay_(overlay), disable_acceleration_(disable_acceleration) {
     layout_handler_ = g_signal_connect(overlay_, "get-child-position",
         G_CALLBACK(+[](GtkOverlay *, GtkWidget *child, GdkRectangle *allocation, gpointer self) -> gboolean {
             return static_cast<IsolatedPreview *>(self)->position(child, allocation);
@@ -90,8 +92,9 @@ bool IsolatedPreview::create_view(int port, bool public_page) {
     g_signal_connect(network.get(), "download-started", G_CALLBACK(+[](WebKitNetworkSession *, WebKitDownload *download, gpointer) {
         webkit_download_cancel(download);
     }), nullptr);
+    const auto graphics = software_graphics_settings(disable_acceleration_);
     view_ = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context.get(),
-        "network-session", network.get(), "user-content-manager", content.get(), nullptr));
+        "network-session", network.get(), "user-content-manager", content.get(), "settings", graphics.get(), nullptr));
     if (!view_) return false;
     port_ = port;
     public_page_ = public_page;

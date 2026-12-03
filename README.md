@@ -54,6 +54,12 @@ destination and explicitly navigate after the previous operation completes.
 Same-document fragment and history changes may update the current URL without
 loading another document; they do not grant permission to load a new page.
 
+The Linux provider supports an optional software graphics policy. Call
+`nilwebview.graphics::disable-graphics-acceleration` after configuring the
+provider and before creating the first window to disable WebKit hardware
+acceleration and WebGL for all views in that context, including isolated
+previews. Providers without this optional extension return an error.
+
 ## Build and try the example
 
 Use a compatible NIL Framework build containing the checked `webview.v1`

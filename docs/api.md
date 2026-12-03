@@ -20,6 +20,7 @@ the application polls events.
 | `close-window(surface: Window)` | `Result of boolean, text` | Invalidate the window and its outstanding operations/events. Closing twice is an error. |
 | `select-folder(surface: Window, title: text)` | `Result of Operation, text` | Open the native modal folder chooser on a shown window. Import `nilwebview.folder`. |
 | `select-file(surface: Window, title: text, filters: text)` | `Result of Operation, text` | Open a native modal file chooser on a shown window. Import `nilwebview.file`. |
+| `save-file(surface: Window, title: text, suggested-name: text, filters: text)` | `Result of Operation, text` | Pick a local destination in a modal Save As dialog with a suggested filename. The matching file selection event supplies a path or cancellation. The caller controls writing and conflict handling. Import `nilwebview.file`. |
 
 File chooser filters are a JSON array of objects with `name` and `extensions`
 fields. Use `[]` for an unfiltered chooser, suffixes such as `"json"` or

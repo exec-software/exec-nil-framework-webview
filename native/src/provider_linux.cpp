@@ -1267,19 +1267,23 @@ void add_file_filters(GtkFileChooser *chooser, const std::vector<FileFilter> &fi
 }
 
 void open_chooser(LinuxContext &state, const std::shared_ptr<LinuxWindow> &window, Operation kind,
-                  const std::string &label, const std::vector<FileFilter> &filters, nilwv_result_v1 *out) {
+                  const std::string &label, const std::vector<FileFilter> &filters, nilwv_result_v1 *out,
+                  const std::string &suggested_name = {}) {
     if (!gtk_widget_get_visible(GTK_WIDGET(window->shell))) {
         state.fail(out, NILWV_E_NOT_READY, "Show the parent WebView before selecting a path");
         return;
     }
     const auto operation = state.start(window, kind, out);
     if (!operation) return;
-    const auto action = kind == Operation::file_selection ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER;
+    auto action = kind == Operation::file_selection ? GTK_FILE_CHOOSER_ACTION_OPEN : GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER;
+    if (!suggested_name.empty()) action = GTK_FILE_CHOOSER_ACTION_SAVE;
     Object<GtkFileChooserNative> dialog(gtk_file_chooser_native_new(label.empty() ? nullptr : label.c_str(),
         window->shell, action, nullptr, nullptr), g_object_unref);
     if (!dialog) { state.reject(window, operation, out, "GTK chooser creation failed"); return; }
     try {
-        add_file_filters(GTK_FILE_CHOOSER(dialog.get()), filters);
+        auto *chooser = GTK_FILE_CHOOSER(dialog.get());
+        if (!suggested_name.empty()) gtk_file_chooser_set_current_name(chooser, suggested_name.c_str());
+        add_file_filters(chooser, filters);
         connect_signal(dialog.get(), "response", G_CALLBACK(chooser_dialog_response), window);
     } catch (...) {
         state.reject(window, operation, out, "GTK chooser configuration failed");
@@ -1321,6 +1325,32 @@ nilwebview_provider_v1_select_file(nilwv_context_v1 *context, std::int64_t id,
             return;
         }
         open_chooser(state, window, Operation::file_selection, label, *parsed, out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_save_file(nilwv_context_v1 *context, std::int64_t id,
+                                nilwv_text_v1 title, nilwv_text_v1 name, nilwv_text_v1 filters,
+                                nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        if (title.size > NILWV_FILE_TITLE_MAX_BYTES || name.size > NILWV_FILE_NAME_MAX_BYTES ||
+            filters.size > NILWV_FILE_FILTERS_MAX_BYTES) {
+            state.fail(out, NILWV_E_ARGUMENT, "Save As title, filename, or filters exceed their bounds");
+            return;
+        }
+        std::string label, suggested_name, json;
+        if (!state.read_text(title, label, out) || !state.read_text(name, suggested_name, out, false) ||
+            !state.read_text(filters, json, out, false)) return;
+        const auto parsed = read_filters(json);
+        if (!parsed || !display_label(label) || !display_label(suggested_name) ||
+            suggested_name == "." || suggested_name == ".." ||
+            suggested_name.find_first_of("/\\:") != std::string::npos) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid Save As title, filename, or filters");
+            return;
+        }
+        open_chooser(state, window, Operation::file_selection, label, *parsed, out, suggested_name);
     });
 }
 G_GNUC_END_IGNORE_DEPRECATIONS

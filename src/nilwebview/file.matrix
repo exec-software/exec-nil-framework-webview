@@ -7,9 +7,20 @@ read nilwebview.types
 note intrinsic "webview.v1.select_file"
 wv-select-file receives surface as number, title as text, filters as text returns Result of number, text
 
+note intrinsic "webview.v1.save_file"
+wv-save-file receives surface as number, title as text, suggested-name as text, filters as text returns Result of number, text
+
 !!! Filters are a JSON array of objects with name and extensions fields.
 public select-file receives surface as Window, title as text, filters as text returns Result of Operation, text begin paragraph
     consider wv-select-file with surface.handle, title, filters
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding identity then give Result.Ok holding (build nilwebview.Operation with window being surface, id being identity)
+    end consider
+end paragraph
+
+!!! Picks a destination only. The returned file-selection event gives a local path or null.
+public save-file receives surface as Window, title as text, suggested-name as text, filters as text returns Result of Operation, text begin paragraph
+    consider wv-save-file with surface.handle, title, suggested-name, filters
         when Result.Error holding failure then give Result.Error holding failure
         when Result.Ok holding identity then give Result.Ok holding (build nilwebview.Operation with window being surface, id being identity)
     end consider

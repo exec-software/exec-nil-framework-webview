@@ -10,7 +10,9 @@
 #define NILWV_FOLDER_SELECTION_TIMEOUT_MS UINT32_C(300000)
 #define NILWV_SELECT_FOLDER_V1_SYMBOL "nilwebview_provider_v1_select_folder"
 #define NILWV_SELECT_FILE_V1_SYMBOL "nilwebview_provider_v1_select_file"
+#define NILWV_SAVE_FILE_V1_SYMBOL "nilwebview_provider_v1_save_file"
 #define NILWV_FILE_TITLE_MAX_BYTES UINT32_C(256)
+#define NILWV_FILE_NAME_MAX_BYTES UINT32_C(255)
 #define NILWV_FILE_FILTERS_MAX_BYTES UINT32_C(16384)
 
 enum nilwv_folder_selection_event_v1 {
@@ -34,5 +36,11 @@ typedef void (NILWV_CALL *nilwv_select_folder_v1_fn)(
  * Completion contains one absolute local path or JSON null, never file data. */
 typedef void (NILWV_CALL *nilwv_select_file_v1_fn)(
     nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_text_v1, nilwv_result_v1 *);
+
+/* Select a Save As destination without writing any file. The text arguments
+ * are the title, a single suggested basename, and filters as above. Completion
+ * and failure reuse the file events and the same checked operation identity. */
+typedef void (NILWV_CALL *nilwv_save_file_v1_fn)(
+    nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_text_v1, nilwv_text_v1, nilwv_result_v1 *);
 
 #endif

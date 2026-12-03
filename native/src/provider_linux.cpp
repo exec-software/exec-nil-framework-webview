@@ -79,7 +79,8 @@ struct LinuxWindow final : nilwebview::Window {
     }
     void revoke_microphone() noexcept {
         if (has_microphone_lease() && view) {
-            webkit_web_view_set_microphone_capture_state(view, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
+            if (webkit_web_view_get_microphone_capture_state(view) != WEBKIT_MEDIA_CAPTURE_STATE_NONE)
+                webkit_web_view_set_microphone_capture_state(view, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
             webkit_settings_set_enable_media_stream(webkit_web_view_get_settings(view), FALSE);
         }
         microphone_uri.clear();
@@ -592,6 +593,9 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
                                                        "user-content-manager", window->manager, nullptr));
             if (!window->view) throw std::runtime_error("WebKit view creation failed");
             g_object_ref_sink(window->view);
+            // A different view or a previously authorized origin cannot start
+            // a stream through WebKit's internal permission cache.
+            webkit_settings_set_enable_media_stream(webkit_web_view_get_settings(window->view), FALSE);
             window->overlay = GTK_OVERLAY(gtk_overlay_new());
             gtk_overlay_set_child(window->overlay, GTK_WIDGET(window->view));
             gtk_window_set_child(window->shell, GTK_WIDGET(window->overlay));

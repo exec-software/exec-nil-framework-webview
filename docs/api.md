@@ -24,6 +24,13 @@ the application polls events.
 | `arm-microphone(surface: Window, document: text)` | `Result of number, text` | Arm one audio-only permission request on a visible, host-controlled recording document. Import `nilwebview.microphone`. |
 | `revoke-microphone(surface: Window)`, `microphone-state(surface: Window)` | `Result of number, text` | Stop a lease or read its state (idle, armed, granted, ended as 0–3). |
 
+Linux WebViews disable media streams until armed. Use a fresh view for each
+recording and serve the trusted document with a policy that prohibits child
+frames. The desktop provider sees the requested devices and the current
+top-level URL. It cannot authenticate a requesting frame from the permission
+callback. A lease ends on timeout, navigation, hide, minimize, close, or an
+explicit revoke.
+
 File chooser filters are a JSON array of objects with `name` and `extensions`
 fields. Use `[]` for an unfiltered chooser, suffixes such as `"json"` or
 `"tar.gz"`, or `"*"` for an all-files filter. The matching

@@ -31,6 +31,8 @@ public EventKind begin choice
     when ProviderFailed
     when FolderSelectionCompleted
     when FolderSelectionFailed
+    when FileSelectionCompleted
+    when FileSelectionFailed
 end choice
 
 public ValueKind begin choice

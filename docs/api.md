@@ -19,6 +19,14 @@ the application polls events.
 | `poll-event(surface: Window)` | `Result of PendingEvent, text` | Pump a bounded batch and return `Option.Some holding Event`, or `Option.None` when empty. |
 | `close-window(surface: Window)` | `Result of boolean, text` | Invalidate the window and its outstanding operations/events. Closing twice is an error. |
 | `select-folder(surface: Window, title: text)` | `Result of Operation, text` | Open the native modal folder chooser on a shown window. Import `nilwebview.folder`. |
+| `select-file(surface: Window, title: text, filters: text)` | `Result of Operation, text` | Open a native modal file chooser on a shown window. Import `nilwebview.file`. |
+
+File chooser filters are a JSON array of objects with `name` and `extensions`
+fields. Use `[]` for an unfiltered chooser, suffixes such as `"json"` or
+`"tar.gz"`, or `"*"` for an all-files filter. The matching
+`FileSelectionCompleted` event carries one absolute local path as a JSON
+string or JSON null for dismissal. `FileSelectionFailed` carries native error
+details. File and folder selection use the same pending-operation slot.
 
 ## Window state and controls
 

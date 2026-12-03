@@ -14,7 +14,7 @@
 
 namespace nilwebview {
 using Clock = std::chrono::steady_clock;
-enum class Operation { none, navigation, script, folder_selection };
+enum class Operation { none, navigation, script, folder_selection, file_selection };
 
 struct Window {
     virtual ~Window() = default;
@@ -95,8 +95,8 @@ public:
     void script_failed(const std::shared_ptr<Window> &, std::int64_t, const std::string &,
                        std::int64_t failure_kind = NILWV_FAILURE_SCRIPT_EXCEPTION);
     // An empty path means cancellation. A selected directory is always absolute.
-    void folder_selection_finished(const std::shared_ptr<Window> &, std::int64_t, const std::string &path);
-    void folder_selection_failed(const std::shared_ptr<Window> &, std::int64_t, const std::string &detail,
+    void selection_finished(const std::shared_ptr<Window> &, std::int64_t, const std::string &path);
+    void selection_failed(const std::shared_ptr<Window> &, std::int64_t, const std::string &detail,
                                  std::int64_t failure_kind = NILWV_FAILURE_NATIVE);
     void message(const std::shared_ptr<Window> &, const std::string &json, Provenance = {});
     void navigation_requested(const std::shared_ptr<Window> &, const std::string &url);

@@ -9,10 +9,15 @@
 
 #define NILWV_FOLDER_SELECTION_TIMEOUT_MS UINT32_C(300000)
 #define NILWV_SELECT_FOLDER_V1_SYMBOL "nilwebview_provider_v1_select_folder"
+#define NILWV_SELECT_FILE_V1_SYMBOL "nilwebview_provider_v1_select_file"
+#define NILWV_FILE_TITLE_MAX_BYTES UINT32_C(256)
+#define NILWV_FILE_FILTERS_MAX_BYTES UINT32_C(16384)
 
 enum nilwv_folder_selection_event_v1 {
     NILWV_EVENT_FOLDER_SELECTION_COMPLETED = 11,
-    NILWV_EVENT_FOLDER_SELECTION_FAILED = 12
+    NILWV_EVENT_FOLDER_SELECTION_FAILED = 12,
+    NILWV_EVENT_FILE_SELECTION_COMPLETED = 13,
+    NILWV_EVENT_FILE_SELECTION_FAILED = 14
 };
 
 /* The optional export leaves the base ABI table and capability bits intact.
@@ -23,5 +28,11 @@ enum nilwv_folder_selection_event_v1 {
  * parent discards the operation and any unconsumed result. */
 typedef void (NILWV_CALL *nilwv_select_folder_v1_fn)(
     nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
+
+/* Same lifetime and concurrency as folder selection. The second text value is
+ * a JSON array of {"name": text, "extensions": [text]} filters; [] is unfiltered.
+ * Completion contains one absolute local path or JSON null, never file data. */
+typedef void (NILWV_CALL *nilwv_select_file_v1_fn)(
+    nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_text_v1, nilwv_result_v1 *);
 
 #endif

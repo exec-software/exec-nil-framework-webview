@@ -108,6 +108,8 @@ wv-kind receives code as number returns Result of EventKind, text begin paragrap
     when code equals 10 then give Result.Ok holding EventKind.ProviderFailed end when
     when code equals 11 then give Result.Ok holding EventKind.FolderSelectionCompleted end when
     when code equals 12 then give Result.Ok holding EventKind.FolderSelectionFailed end when
+    when code equals 13 then give Result.Ok holding EventKind.FileSelectionCompleted end when
+    when code equals 14 then give Result.Ok holding EventKind.FileSelectionFailed end when
     give Result.Error holding "Invalid WebView kind"
 end paragraph
 

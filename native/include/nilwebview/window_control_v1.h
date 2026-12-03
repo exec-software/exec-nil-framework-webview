@@ -10,6 +10,7 @@
 #define NILWV_WINDOW_CONTROL_V1_SYMBOL "nilwebview_provider_v1_window_control"
 #define NILWV_CONFIGURE_MODAL_V1_SYMBOL "nilwebview_provider_v1_configure_modal"
 #define NILWV_CONFIGURE_CHROME_V1_SYMBOL "nilwebview_provider_v1_configure_chrome"
+#define NILWV_CONFIGURE_SPELLING_V1_SYMBOL "nilwebview_provider_v1_configure_spelling"
 #define NILWV_CONFIGURE_INSPECTOR_V1_SYMBOL "nilwebview_provider_v1_configure_inspector"
 #define NILWV_WINDOW_BOUNDS_V1_SYMBOL "nilwebview_provider_v1_window_bounds"
 
@@ -60,6 +61,12 @@ typedef void (NILWV_CALL *nilwv_configure_modal_v1_fn)(
 /* Opts a window into client chrome for one exact trusted document URI before
  * the first presentation. The provider retains authority over native input. */
 typedef void (NILWV_CALL *nilwv_configure_chrome_v1_fn)(
+    nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
+
+/* Adds local dictionary suggestions to native menus for one exact trusted
+ * document before presentation. The provider may report that no dictionary is
+ * installed. This does not change the browser-wide spelling setting. */
+typedef void (NILWV_CALL *nilwv_configure_spelling_v1_fn)(
     nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
 
 enum nilwv_window_inspector_mode_v1 {

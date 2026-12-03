@@ -1,0 +1,17 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+@intrinsic("webview.v1.configure_spelling")
+wv-configure-spelling receives handle as number, address as text returns Result of number, text
+
+!!! Add native dictionary suggestions to explicitly marked textareas in the
+!!! trusted document. The provider may have no installed dictionary.
+public configure-spelling receives surface as Window, address as text returns Result of boolean, text begin paragraph
+    consider wv-configure-spelling with surface.handle, address
+        when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

@@ -96,6 +96,22 @@ Ctrl+Shift+J and Alt+Shift+D open the inspector and request attachment when
 the view has room. WebKit manages the inspector and chooses its layout.
 The controls are local native input. Developer extras are enabled while the
 inspector is open, and it closes on navigation, hiding, or window teardown.
+
+### Native spelling suggestions
+
+Import `nilwebview.spelling` and call `configure-spelling(surface, address)`
+before navigating to the trusted document. Mark each participating `<textarea>`
+with `spellcheck="true"` and `data-nil-webview-spelling`. The GTK provider uses
+the session locale’s installed UTF-8 Hunspell dictionary and offers corrections
+in the native right-click menu. It accepts a physical secondary-button event on
+the exact top-level document and applies a suggestion through the WebView’s
+editor so the application receives its usual input event.
+
+This capability is optional. Linux distributions need the Hunspell 1.7 runtime
+and an installed dictionary for the session locale. The provider looks in
+`/usr/share/hunspell` by default. Builders can set
+`NILWEBVIEW_SPELL_DICTIONARY_DIR` to the distribution’s installed dictionary
+directory when configuring CMake.
 Other providers can report that this optional capability is unavailable.
 
 ## Isolated loopback preview

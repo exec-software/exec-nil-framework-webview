@@ -5,6 +5,7 @@
 #include "desktop_tray_linux.hpp"
 #include "isolated_preview_linux.hpp"
 #include "web_inspector_linux.hpp"
+#include "spell_menu_linux.hpp"
 #include "nilwebview/preview_v1.h"
 #include "nilwebview/tray_v1.h"
 #include "nilwebview/window_control_v1.h"
@@ -47,6 +48,7 @@ struct LinuxWindow final : nilwebview::Window {
     GdkRGBA original_background{};
     std::unique_ptr<ClientChrome> client_chrome;
     std::unique_ptr<WebInspector> inspector;
+    std::unique_ptr<SpellMenu> spelling;
     std::unique_ptr<IsolatedPreview> preview;
     GtkFileChooserNative *chooser_dialog = nullptr;
     GCancellable *script_cancel = nullptr;
@@ -113,6 +115,7 @@ struct LinuxWindow final : nilwebview::Window {
         if (stopped) return;
         stopped = true;
         if (inspector) inspector->close();
+        if (spelling) spelling->document_changed();
         revoke_microphone();
         initial_policy = false;
         fragment_navigation = false;
@@ -126,6 +129,7 @@ struct LinuxWindow final : nilwebview::Window {
         g_clear_object(&transparent_style);
         client_chrome.reset();
         inspector.reset();
+        spelling.reset();
         preview.reset();
         if (manager) {
             webkit_user_content_manager_unregister_script_message_handler(manager, "nilwebview", nullptr);
@@ -273,6 +277,7 @@ void load_changed(WebKitWebView *, WebKitLoadEvent event, gpointer data) noexcep
             if (window->has_microphone_lease()) window->revoke_microphone();
             if (window->client_chrome) window->client_chrome->document_changed();
             if (window->inspector) window->inspector->close();
+            if (window->spelling) window->spelling->document_changed();
             window->load_started = true;
             window->fragment_navigation = false;
             return;
@@ -324,6 +329,7 @@ void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept
         window->check_microphone();
         if (window->client_chrome) window->client_chrome->document_uri_changed();
         if (window->inspector) window->inspector->document_uri_changed();
+        if (window->spelling) window->spelling->document_changed();
     });
 }
 
@@ -1277,6 +1283,28 @@ nilwebview_provider_v1_configure_inspector(nilwv_context_v1 *context, std::int64
         }
         window->inspector = std::make_unique<WebInspector>(window->view, std::move(uri),
                                                            mode == NILWV_WINDOW_INSPECTOR_TOGGLE_AND_DOCK);
+        success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_configure_spelling(nilwv_context_v1 *context, std::int64_t id,
+                                         nilwv_text_v1 document, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        std::string uri;
+        if (!window || !state.read_text(document, uri, out, false)) return;
+        if (uri.size() > 2048 || !navigation_uri(uri) || uri.find('#') != std::string::npos ||
+            gtk_widget_get_visible(GTK_WIDGET(window->shell)) || window->spelling) {
+            state.fail(out, NILWV_E_ARGUMENT, "Configure native spelling once for a trusted document before showing it");
+            return;
+        }
+        auto spelling = std::make_unique<SpellMenu>(window->view, window->manager, std::move(uri));
+        if (!spelling->install()) {
+            state.fail(out, NILWV_E_UNAVAILABLE, "Native spelling suggestions need an installed UTF-8 Hunspell dictionary");
+            return;
+        }
+        window->spelling = std::move(spelling);
         success(out);
     });
 }

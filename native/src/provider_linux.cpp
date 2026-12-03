@@ -105,6 +105,7 @@ struct LinuxWindow final : nilwebview::Window {
     bool fragment_navigation = false;
     bool fragment_dispatch_complete = false;
     bool stopped = false;
+    bool close_on_owner_hide = false;
     std::string requested_uri;
     std::string microphone_uri;
     Clock::time_point microphone_deadline;
@@ -218,6 +219,25 @@ struct LinuxContext final : Context {
             if (entry.expired()) { entry = window; return; }
         }
         throw std::runtime_error("WebKit window inventory exhausted");
+    }
+    void close_modal_children(const std::shared_ptr<LinuxWindow> &owner) {
+        for (const auto &entry : native_windows) {
+            const auto child = entry.lock();
+            if (!child || !live(child) || child->failed || !child->close_on_owner_hide || !child->shell ||
+                gtk_window_get_transient_for(child->shell) != owner->shell) continue;
+            close_modal_children(child);
+            close_requested(child);
+            // The caller can poll the close request and release the logical handle.
+            // Native operations and callbacks must see a terminal view immediately.
+            child->failed = true;
+            child->operation = 0;
+            child->operation_kind = Operation::none;
+            if (tray_window == child->id) {
+                tray.reset();
+                tray_window = 0;
+            }
+            child->shutdown();
+        }
     }
     void cancel_failed() noexcept {
         for (auto &entry : native_windows) {
@@ -1217,6 +1237,7 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         switch (command) {
         case NILWV_WINDOW_QUERY_STATE: success(out, window_state(shell)); return;
         case NILWV_WINDOW_MINIMIZE:
+            state.close_modal_children(window);
             if (window->has_microphone_lease()) window->revoke_microphone();
             gtk_window_minimize(shell);
             break;
@@ -1227,11 +1248,20 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         case NILWV_WINDOW_DECORATE: gtk_window_set_decorated(shell, TRUE); break;
         case NILWV_WINDOW_UNDECORATE: gtk_window_set_decorated(shell, FALSE); break;
         case NILWV_WINDOW_HIDE:
+            state.close_modal_children(window);
             if (window->has_microphone_lease()) window->revoke_microphone();
             gtk_widget_set_visible(GTK_WIDGET(shell), FALSE);
             break;
         case NILWV_WINDOW_FIX_SIZE: gtk_window_set_resizable(shell, FALSE); break;
         case NILWV_WINDOW_ALLOW_RESIZE: gtk_window_set_resizable(shell, TRUE); break;
+        case NILWV_WINDOW_MODAL_CLOSE_ON_OWNER_HIDE:
+            if (gtk_widget_get_visible(GTK_WIDGET(shell)) || !gtk_window_get_modal(shell) ||
+                !gtk_window_get_transient_for(shell)) {
+                state.fail(out, NILWV_E_ARGUMENT, "Configure a modal child before opting into owner-hide closure");
+                return;
+            }
+            window->close_on_owner_hide = true;
+            break;
         case NILWV_WINDOW_CLEAR_BACKGROUND:
         case NILWV_WINDOW_RESTORE_BACKGROUND:
             set_transparent_background(state, *window, command == NILWV_WINDOW_CLEAR_BACKGROUND, out);
@@ -1310,6 +1340,7 @@ nilwebview_provider_v1_configure_modal(nilwv_context_v1 *context, std::int64_t c
         gtk_window_set_transient_for(child->shell, parent->shell);
         gtk_window_set_modal(child->shell, TRUE);
         gtk_window_set_resizable(child->shell, FALSE);
+        child->close_on_owner_hide = false;
         success(out);
     });
 }

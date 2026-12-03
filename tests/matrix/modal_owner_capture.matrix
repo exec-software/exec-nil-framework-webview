@@ -1,0 +1,127 @@
+book modal_owner_capture
+
+read nilwebview
+read nilwebview.microphone
+read nilwebview.window_control
+read nil.std.core.option
+read nil.std.core.result
+read nil.std.io
+read nil.std.system
+read nil.std.threading
+read nil.std.testing
+
+event-of receives surface as Window, wanted as text returns Event begin paragraph
+    repeat for tick from 0 to 1500
+        value pending is require-ok of PendingEvent, text with (poll-event with surface), "poll"
+        when pending.is-some with nothing then
+            value found is pending.unwrap with nothing
+            consider found.kind
+                when EventKind.Ready then begin block
+                    when wanted equals "ready" then give found end when
+                end block
+                when EventKind.NavigationCompleted then begin block
+                    when wanted equals "navigation" then give found end when
+                end block
+                when EventKind.ScriptCompleted then begin block
+                    when wanted equals "script" then give found end when
+                end block
+                when EventKind.CloseRequested then begin block
+                    when wanted equals "close" then give found end when
+                end block
+                when EventKind.ProviderFailed then evaluate panic with found.detail
+                when EventKind.InitializationFailed then evaluate panic with found.detail
+                when _ then expect yes
+            end consider
+        end when
+        evaluate sleep-ms with 5
+    end repeat
+    evaluate panic with "event deadline"
+end paragraph
+
+wait-for-file receives surface as Window, path as text, signal as text begin paragraph
+    repeat for tick from 0 to 3600
+        value observed is (nil.std.io::read_text with path).unwrap-or with ""
+        when observed equals signal then give nothing end when
+        value pending is require-ok of PendingEvent, text with (poll-event with surface), "poll fixture view"
+        evaluate sleep-ms with 5
+    end repeat
+    evaluate panic with "fixture command deadline"
+end paragraph
+
+make-window receives name as text returns Window begin paragraph
+    value surface is require-ok of Window, text with (create-window with ("NIL Owner Fixture " plus name), 360, 230), "create window"
+    value ready is event-of with surface, "ready"
+    give surface
+end paragraph
+
+check-retained receives surface as Window returns nothing begin paragraph
+    value operation is require-ok of Operation, text with (evaluate-function with surface, "return 47;"), "evaluate retained view"
+    value completed is event-of with surface, "script"
+    expect completed.payload-json equals "47"
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value document is nil.std.system::arg with 1
+    value action is nil.std.system::arg with 2
+    value command is nil.std.system::arg with 3
+    value marked is (nil.std.system::arg with 4) equals "marked"
+    value ending is marked and action does not equal "wm-minimize"
+    value configured is require-ok of Capabilities, text with (configure with provider), "configure mock provider"
+    value owner is make-window with "Parent"
+    value witness is make-window with "Witness"
+    value recorder is make-window with "Recorder"
+    value ordinary is make-window with "Ordinary"
+    when marked then expect (close-modal-on-owner-hide with recorder).is-error with nothing end when
+    expect require-ok of boolean, text with (configure-modal-window with ordinary, owner), "ordinary modal"
+    expect require-ok of boolean, text with (configure-modal-window with recorder, owner), "recording modal"
+    when marked then expect require-ok of boolean, text with (close-modal-on-owner-hide with recorder), "opt-in before showing" end when
+    expect require-ok of boolean, text with (show-window with owner), "show parent"
+    expect require-ok of boolean, text with (show-window with ordinary), "show default modal"
+    expect require-ok of boolean, text with (show-window with ordinary), "show ordinary modal"
+    value navigation is require-ok of Operation, text with (navigate with recorder, document), "navigate fixture"
+    value loaded is event-of with recorder, "navigation"
+    expect (loaded.operation.unwrap with nothing).id equals navigation.id
+    expect require-ok of boolean, text with (set-window-decorated with recorder, no), "undecorate recorder"
+    expect require-ok of boolean, text with (show-window with recorder), "show recorder"
+    when marked then expect (close-modal-on-owner-hide with ordinary).is-error with nothing end when
+    variable armed as boolean is no
+    repeat for tick from 0 to 200
+        value issued is arm-session-microphone with recorder, document
+        when issued.is-ok with nothing then
+            expect (issued.unwrap with nothing) equals 1
+            set armed to yes
+            stop repeating
+        end when
+        value pending is require-ok of PendingEvent, text with (poll-event with recorder), "wait for recorder map"
+        evaluate sleep-ms with 5
+    end repeat
+    expect armed
+    say "fixture armed"
+    evaluate wait-for-file with recorder, command, "change"
+    say "fixture change visibility"
+    when action equals "hide" then expect require-ok of boolean, text with (hide-window with owner), "hide parent" end when
+    when action equals "minimize" then expect require-ok of boolean, text with (minimize-window with owner), "minimize parent" end when
+    when ending then
+        expect (microphone-state with recorder).is-error with nothing
+        value closing is event-of with recorder, "close"
+        expect (show-window with recorder).is-error with nothing
+        say "fixture close event delivered"
+        expect require-ok of boolean, text with (close-window with recorder), "release disposed recorder handle"
+    end when
+    evaluate check-retained with ordinary
+    evaluate check-retained with witness
+    say "fixture unrelated and default modals retained"
+    evaluate wait-for-file with owner, command, "finish"
+    when not ending then
+        expect (microphone-state with recorder).is-ok with nothing
+        when action does not equal "hide" then
+            expect (require-ok of number, text with (microphone-state with recorder), "WM lowering revoked capture") equals 3
+        end when
+        expect require-ok of boolean, text with (close-window with recorder), "close retained recorder"
+    end when
+    expect require-ok of boolean, text with (close-window with ordinary), "close ordinary modal"
+    expect require-ok of boolean, text with (close-window with witness), "close witness"
+    expect require-ok of boolean, text with (close-window with owner), "close owner"
+    give 0
+end paragraph

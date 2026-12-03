@@ -32,7 +32,8 @@ enum nilwv_window_control_command_v1 {
     NILWV_WINDOW_RESTORE_BACKGROUND = 14,
     NILWV_WINDOW_SKIP_TASKBAR = 15,
     NILWV_WINDOW_USE_TASKBAR = 16,
-    NILWV_WINDOW_SHOW_INACTIVE = 17
+    NILWV_WINDOW_SHOW_INACTIVE = 17,
+    NILWV_WINDOW_MODAL_CLOSE_ON_OWNER_HIDE = 18
 };
 
 #define NILWV_WINDOW_STATE_MINIMIZED INT64_C(1)
@@ -48,7 +49,15 @@ enum nilwv_window_control_command_v1 {
  * return number=1 when accepted. The owner must continue polling and query
  * again to observe the window manager's decision. A provider may reject an
  * unavailable control without taking down its context. No event is emitted
- * specifically for these calls. Normal handle/thread/ready rules apply. */
+ * specifically for these calls except for an opted-in child closure. Normal
+ * handle/thread/ready rules apply.
+ *
+ * MODAL_CLOSE_ON_OWNER_HIDE is accepted before showing a configured modal
+ * child. A subsequent provider-issued Hide or Minimize on its owner disposes
+ * the child view before requesting the window-manager change and queues
+ * CloseRequested for the caller to release the child handle. The native view
+ * is already gone at that point. Reconfiguring the modal clears the policy.
+ * Window-manager initiated visibility changes retain existing behavior. */
 typedef void (NILWV_CALL *nilwv_window_control_v1_fn)(
     nilwv_context_v1 *, int64_t, int64_t, nilwv_result_v1 *);
 

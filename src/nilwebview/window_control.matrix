@@ -91,6 +91,13 @@ public configure-modal-window receives child as Window, parent as Window returns
     end consider
 end paragraph
 
+!!! Call after configuring a modal child and before showing it. A provider-issued
+!!! hide or minimize on the owner first disposes the child view. Poll CloseRequested
+!!! and close the child's handle. Window-manager gestures keep their existing behavior.
+public close-modal-on-owner-hide receives child as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with child, 18
+end paragraph
+
 @intrinsic("webview.v1.configure_chrome")
 wv-configure-chrome receives handle as number, address as text returns Result of number, text
 

@@ -140,6 +140,20 @@ for its lifecycle. `preview-state` reports URL, title, loading, history
 availability, and any load error as JSON. Opening a different local port starts
 a fresh isolated session.
 
+The Linux provider can capture the visible pixels of the mapped Preview.
+`begin-preview-snapshot(owner)` returns an opaque ticket for that window.
+Pump `poll-event` and call `poll-preview-snapshot(owner, ticket)` until the
+JSON status is `ready`. The ready response includes the pixel `width`,
+`height`, and exact PNG `bytes`. Read the PNG in independently Base64-encoded
+slices of up to 196,608 bytes using `read-preview-snapshot-chunk(owner, ticket,
+offset)`. The offset counts unencoded PNG bytes. Release the ticket with
+`cancel-preview-snapshot` when finished, or use it to cancel a pending capture.
+
+Capture allows at most 4,194,304 pixels, 4,096 pixels per axis, and 20 MiB of
+PNG. A ticket expires after ten seconds or when its page, layout, mapped
+visibility, or owner changes. Capture may be unavailable on other or older
+providers. Captures contain only the isolated Preview WebView surface.
+
 ## Window and operation lifecycle
 
 Creation success means that a pending handle exists. It is followed by exactly

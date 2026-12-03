@@ -2,6 +2,7 @@
 #include "isolated_preview_linux.hpp"
 #include "graphics_linux.hpp"
 #include "provider_shared.hpp"
+#include "nilwebview/preview_v1.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -142,20 +143,37 @@ bool IsolatedPreview::create_view(int port, bool public_page) {
     }), this);
     g_signal_connect(view_, "load-changed", G_CALLBACK(+[](WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
         auto &preview = *static_cast<IsolatedPreview *>(data);
-        if (event == WEBKIT_LOAD_STARTED) preview.error_ = nullptr;
-        if (event == WEBKIT_LOAD_COMMITTED && preview.public_page_)
-            preview.committed_address_ = bounded(webkit_web_view_get_uri(view), 4096);
+        if (event == WEBKIT_LOAD_STARTED) {
+            preview.cancel_snapshot();
+            preview.snapshot_document_ = false;
+            preview.error_ = nullptr;
+        } else if (event == WEBKIT_LOAD_COMMITTED) {
+            preview.snapshot_document_ = true;
+            if (preview.public_page_)
+                preview.committed_address_ = bounded(webkit_web_view_get_uri(view), 4096);
+        }
+    }), this);
+    g_signal_connect(view_, "notify::uri", G_CALLBACK(+[](WebKitWebView *, GParamSpec *, gpointer data) {
+        static_cast<IsolatedPreview *>(data)->cancel_snapshot();
+    }), this);
+    g_signal_connect(view_, "unmap", G_CALLBACK(+[](GtkWidget *, gpointer data) {
+        static_cast<IsolatedPreview *>(data)->cancel_snapshot();
     }), this);
     g_signal_connect(view_, "load-failed", G_CALLBACK(+[](WebKitWebView *, WebKitLoadEvent, const char *,
         GError *failure, gpointer data) -> gboolean {
         auto &preview = *static_cast<IsolatedPreview *>(data);
+        preview.cancel_snapshot();
+        preview.snapshot_document_ = false;
         if (!preview.error_ && !g_error_matches(failure, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
             preview.error_ = preview.public_page_ ? "Could not load this public web page."
                                                  : "Could not load the page from the selected local server.";
         return TRUE;
     }), this);
     g_signal_connect(view_, "web-process-terminated", G_CALLBACK(+[](WebKitWebView *, WebKitWebProcessTerminationReason, gpointer data) {
-        static_cast<IsolatedPreview *>(data)->error_ = "The isolated browser stopped.";
+        auto &preview = *static_cast<IsolatedPreview *>(data);
+        preview.cancel_snapshot();
+        preview.snapshot_document_ = false;
+        preview.error_ = "The isolated browser stopped.";
     }), this);
     g_signal_connect(view_, "permission-request", G_CALLBACK(+[](WebKitWebView *, WebKitPermissionRequest *request, gpointer) -> gboolean {
         webkit_permission_request_deny(request);
@@ -207,6 +225,8 @@ bool IsolatedPreview::open(const std::string &address, const char *owner, std::s
             return false;
         }
     }
+    cancel_snapshot();
+    snapshot_document_ = false;
     error_ = nullptr;
     webkit_web_view_load_uri(view_, address.c_str());
     return true;
@@ -214,6 +234,7 @@ bool IsolatedPreview::open(const std::string &address, const char *owner, std::s
 
 bool IsolatedPreview::layout(const std::string &rectangle) {
     if (rectangle.empty()) {
+        if (bounds_) cancel_snapshot();
         bounds_.reset();
         place();
         return true;
@@ -225,7 +246,9 @@ bool IsolatedPreview::layout(const std::string &rectangle) {
     for (std::size_t index = 0; index < edges.size(); ++index)
         g_variant_get_child(parsed.get(), index, "i", &edges[index]);
     if (edges[2] <= 0 || edges[3] <= 0) return false;
-    bounds_ = GdkRectangle{edges[0], edges[1], edges[2], edges[3]};
+    const GdkRectangle next{edges[0], edges[1], edges[2], edges[3]};
+    if (!bounds_ || !gdk_rectangle_equal(&*bounds_, &next)) cancel_snapshot();
+    bounds_ = next;
     place();
     return true;
 }
@@ -250,6 +273,7 @@ void IsolatedPreview::place() noexcept {
 }
 
 void IsolatedPreview::close() noexcept {
+    cancel_snapshot();
     if (view_) {
         g_signal_handlers_disconnect_by_data(view_, this);
         webkit_web_view_stop_loading(view_);
@@ -259,19 +283,40 @@ void IsolatedPreview::close() noexcept {
     network_.stop();
     port_ = 0;
     public_page_ = false;
+    snapshot_document_ = false;
     committed_address_.clear();
     error_ = nullptr;
 }
 
 void IsolatedPreview::back() noexcept {
-    if (view_ && webkit_web_view_can_go_back(view_)) webkit_web_view_go_back(view_);
+    if (view_ && webkit_web_view_can_go_back(view_)) {
+        cancel_snapshot();
+        webkit_web_view_go_back(view_);
+    }
 }
 void IsolatedPreview::forward() noexcept {
-    if (view_ && webkit_web_view_can_go_forward(view_)) webkit_web_view_go_forward(view_);
+    if (view_ && webkit_web_view_can_go_forward(view_)) {
+        cancel_snapshot();
+        webkit_web_view_go_forward(view_);
+    }
 }
 void IsolatedPreview::reload() noexcept {
-    if (view_) webkit_web_view_reload(view_);
+    if (view_) {
+        cancel_snapshot();
+        webkit_web_view_reload(view_);
+    }
 }
+
+SnapshotReply IsolatedPreview::snapshot(std::int64_t command, const std::string &argument) {
+    auto *eligible = snapshot_document_ && !error_ && bounds_ ? view_ : nullptr;
+    return command == NILWV_PREVIEW_SNAPSHOT_BEGIN ? snapshot_.begin(eligible) : snapshot_.command(eligible, command, argument);
+}
+
+void IsolatedPreview::check_snapshot() noexcept {
+    snapshot_.check(snapshot_document_ && !error_ && bounds_ ? view_ : nullptr);
+}
+
+void IsolatedPreview::cancel_snapshot() noexcept { snapshot_.invalidate(); }
 
 std::string IsolatedPreview::state() const {
     return "{\"url\":" + json_string(public_page_ ? committed_address_ : (view_ ? bounded(webkit_web_view_get_uri(view_), 4096) : "")) +

@@ -165,6 +165,7 @@ struct LinuxWindow final : nilwebview::Window {
         stopped = true;
         if (inspector) inspector->close();
         if (spelling) spelling->document_changed();
+        if (preview) preview->cancel_snapshot();
         revoke_microphone();
         initial_policy = false;
         fragment_navigation = false;
@@ -247,6 +248,7 @@ struct LinuxContext final : Context {
                 if (window->failed || fatal()) window->cancel_native();
                 else {
                     window->check_microphone();
+                    if (window->preview) window->preview->check_snapshot();
                     if (window->chooser_dialog && window->operation != window->chooser_operation)
                         window->close_chooser_dialog();
                 }
@@ -1595,6 +1597,20 @@ nilwebview_provider_v1_preview(nilwv_context_v1 *context, std::int64_t id, std::
         auto window = get_window(state, id, out);
         std::string argument;
         if (!window || !state.read_text(input, argument, out)) return;
+        if (command >= NILWV_PREVIEW_SNAPSHOT_BEGIN && command <= NILWV_PREVIEW_SNAPSHOT_CANCEL) {
+            if (argument.size() > 40 || (command == NILWV_PREVIEW_SNAPSHOT_BEGIN && !argument.empty())) {
+                state.fail(out, NILWV_E_ARGUMENT, "Invalid Preview snapshot argument");
+                return;
+            }
+            if (!window->preview) {
+                state.fail(out, NILWV_E_NOT_READY, "Open an owned Preview before capturing it");
+                return;
+            }
+            const auto result = window->preview->snapshot(command, argument);
+            if (result.code) state.fail(out, result.code, result.text);
+            else state.text(out, result.text);
+            return;
+        }
         if (argument.size() > 4096 || (command > NILWV_PREVIEW_BOUNDS && !argument.empty())) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid preview command argument");
             return;

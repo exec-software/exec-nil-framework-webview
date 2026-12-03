@@ -34,3 +34,23 @@ end paragraph
 public preview-state receives owner as Window returns Result of text, text begin paragraph
     give wv-preview with owner.handle, 7, ""
 end paragraph
+
+!!! Capture the visible pixels of this window's mapped isolated Preview only.
+!!! The ticket names this view's finite asynchronous snapshot.
+public begin-preview-snapshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 8, ""
+end paragraph
+
+!!! Returns JSON with status pending, or ready with width, height and PNG bytes.
+public poll-preview-snapshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 9, ticket
+end paragraph
+
+!!! Each independently encoded Base64 slice holds at most 196,608 PNG bytes.
+public read-preview-snapshot-chunk receives owner as Window, ticket as text, offset as number returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 10, (ticket plus ":" plus (offset becomes text))
+end paragraph
+
+public cancel-preview-snapshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 11, ticket
+end paragraph

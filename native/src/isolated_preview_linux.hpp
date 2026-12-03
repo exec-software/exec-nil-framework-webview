@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 #pragma once
 
+#include "owned_snapshot_linux.hpp"
 #include "preview_network_linux.hpp"
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
@@ -23,6 +24,9 @@ public:
     void forward() noexcept;
     void reload() noexcept;
     std::string state() const;
+    SnapshotReply snapshot(std::int64_t command, const std::string &argument);
+    void check_snapshot() noexcept;
+    void cancel_snapshot() noexcept;
 
 private:
     bool create_view(int port, bool public_page);
@@ -40,8 +44,10 @@ private:
     int blocked_port_ = 0;
     int port_ = 0;
     bool public_page_ = false;
+    bool snapshot_document_ = false;
     std::string committed_address_;
     std::optional<GdkRectangle> bounds_;
     const char *error_ = nullptr;
+    OwnedSnapshot snapshot_;
 };
 } // namespace nilwebview

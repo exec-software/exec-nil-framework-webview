@@ -63,7 +63,7 @@ if(NILWEBVIEW_BUILD_PROVIDER)
         set(NILWEBVIEW_SPELL_DICTIONARY_DIR "/usr/share/hunspell" CACHE PATH "Installed UTF-8 Hunspell dictionaries")
         function(add_linux_webkit_provider target)
             add_library(${target} SHARED src/provider_linux.cpp src/client_chrome_linux.cpp
-                src/isolated_preview_linux.cpp src/preview_network_linux.cpp src/desktop_tray_linux.cpp
+                src/isolated_preview_linux.cpp src/owned_snapshot_linux.cpp src/preview_network_linux.cpp src/desktop_tray_linux.cpp
                 src/web_inspector_linux.cpp src/spell_menu_linux.cpp)
             target_compile_definitions(${target} PRIVATE NILWV_SPELL_DICTIONARY_DIR="${NILWEBVIEW_SPELL_DICTIONARY_DIR}")
             target_link_libraries(${target} PRIVATE PkgConfig::GTK4 PkgConfig::WEBKIT6 nilwebview_shared ${CMAKE_DL_LIBS})

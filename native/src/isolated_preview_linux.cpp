@@ -9,13 +9,24 @@
 namespace nilwebview {
 namespace {
 template<class T> using Object = std::unique_ptr<T, decltype(&g_object_unref)>;
+using Uri = std::unique_ptr<GUri, decltype(&g_uri_unref)>;
 
-int loopback_port(const char *address) noexcept {
-    if (!address || strnlen(address, 4097) > 4096) return -1;
-    const std::unique_ptr<GUri, decltype(&g_uri_unref)> uri(g_uri_parse(address, G_URI_FLAGS_NONE, nullptr), g_uri_unref);
+Uri parse_http(const char *address) {
+    Uri uri(nullptr, g_uri_unref);
+    if (!address || strnlen(address, 4097) > 4096) return uri;
+    uri.reset(g_uri_parse(address, G_URI_FLAGS_ENCODED, nullptr));
+    if (!uri || g_uri_get_userinfo(uri.get()) || !g_uri_get_host(uri.get()) || !*g_uri_get_host(uri.get()) ||
+        (g_strcmp0(g_uri_get_scheme(uri.get()), "http") && g_strcmp0(g_uri_get_scheme(uri.get()), "https")) ||
+        g_uri_get_port(uri.get()) == 0) uri.reset();
+    return uri;
+}
+
+int loopback_port(const char *address) {
+    const auto uri = parse_http(address);
     if (!uri || g_strcmp0(g_uri_get_scheme(uri.get()), "http") ||
-        g_strcmp0(g_uri_get_host(uri.get()), "127.0.0.1") || g_uri_get_userinfo(uri.get())) return -1;
-    return g_uri_get_port(uri.get());
+        g_strcmp0(g_uri_get_host(uri.get()), "127.0.0.1")) return -1;
+    const auto port = g_uri_get_port(uri.get());
+    return port < 0 ? 80 : port;
 }
 
 std::string bounded(const char *value, std::size_t maximum) {
@@ -55,19 +66,27 @@ bool IsolatedPreview::reserve_blocked_proxy() {
     return true;
 }
 
-bool IsolatedPreview::create_view(int port) {
-    if (!reserve_blocked_proxy()) return false;
+bool IsolatedPreview::permits(const char *address) const {
+    if (public_page_) return static_cast<bool>(parse_http(address));
+    return loopback_port(address) == port_;
+}
+
+bool IsolatedPreview::create_view(int port, bool public_page) {
+    if (!public_page && !reserve_blocked_proxy()) return false;
     const Object<WebKitNetworkSession> network(webkit_network_session_new_ephemeral(), g_object_unref);
     const Object<WebKitWebContext> context(webkit_web_context_new(), g_object_unref);
     const Object<WebKitUserContentManager> content(webkit_user_content_manager_new(), g_object_unref);
     if (!network || !context || !content) return false;
     const auto allowed = "127.0.0.1:" + std::to_string(port);
-    const auto blocked = "http://127.0.0.1:" + std::to_string(blocked_port_);
+    const auto blocked = public_page ? network_.start(port > 0 ? port : 0)
+                                    : "http://127.0.0.1:" + std::to_string(blocked_port_);
+    if (blocked.empty()) return false;
     const char *direct[] = {allowed.c_str(), nullptr};
     const std::unique_ptr<WebKitNetworkProxySettings, decltype(&webkit_network_proxy_settings_free)> proxy(
-        webkit_network_proxy_settings_new(blocked.c_str(), direct), webkit_network_proxy_settings_free);
+        webkit_network_proxy_settings_new(blocked.c_str(), public_page ? nullptr : direct), webkit_network_proxy_settings_free);
     if (!proxy) return false;
     webkit_network_session_set_proxy_settings(network.get(), WEBKIT_NETWORK_PROXY_MODE_CUSTOM, proxy.get());
+    webkit_network_session_set_tls_errors_policy(network.get(), WEBKIT_TLS_ERRORS_POLICY_FAIL);
     g_signal_connect(network.get(), "download-started", G_CALLBACK(+[](WebKitNetworkSession *, WebKitDownload *download, gpointer) {
         webkit_download_cancel(download);
     }), nullptr);
@@ -75,6 +94,7 @@ bool IsolatedPreview::create_view(int port) {
         "network-session", network.get(), "user-content-manager", content.get(), nullptr));
     if (!view_) return false;
     port_ = port;
+    public_page_ = public_page;
     auto *settings = webkit_web_view_get_settings(view_);
     webkit_settings_set_enable_webrtc(settings, FALSE);
     webkit_settings_set_enable_media_stream(settings, FALSE);
@@ -82,6 +102,14 @@ bool IsolatedPreview::create_view(int port) {
     webkit_settings_set_allow_modal_dialogs(settings, FALSE);
     webkit_settings_set_allow_file_access_from_file_urls(settings, FALSE);
     webkit_settings_set_allow_universal_access_from_file_urls(settings, FALSE);
+    // WebTransport can use a datagram path outside the preview's TCP proxy.
+    const std::unique_ptr<WebKitFeatureList, decltype(&webkit_feature_list_unref)> features(
+        webkit_settings_get_all_features(), webkit_feature_list_unref);
+    for (gsize index = 0; index < webkit_feature_list_get_length(features.get()); ++index) {
+        auto *feature = webkit_feature_list_get(features.get(), index);
+        if (!g_strcmp0(webkit_feature_get_identifier(feature), "WebTransportEnabled"))
+            webkit_settings_set_feature_enabled(settings, feature, FALSE);
+    }
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     webkit_settings_set_enable_dns_prefetching(settings, FALSE);
     G_GNUC_END_IGNORE_DEPRECATIONS
@@ -92,7 +120,7 @@ bool IsolatedPreview::create_view(int port) {
         if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
             auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
             auto *request = webkit_response_policy_decision_get_request(response);
-            if (request && loopback_port(webkit_uri_request_get_uri(request)) == preview.port_
+            if (request && preview.permits(webkit_uri_request_get_uri(request))
                 && webkit_response_policy_decision_is_mime_type_supported(response)) return FALSE;
             webkit_policy_decision_ignore(decision);
             if (webkit_response_policy_decision_is_main_frame_main_resource(response))
@@ -102,20 +130,25 @@ bool IsolatedPreview::create_view(int port) {
         if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
             auto *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
             auto *request = webkit_navigation_action_get_request(action);
-            if (request && loopback_port(webkit_uri_request_get_uri(request)) == preview.port_) return FALSE;
-            if (webkit_navigation_action_is_redirect(action)) preview.error_ = "Preview redirects must stay on the selected local server.";
+            if (request && preview.permits(webkit_uri_request_get_uri(request))) return FALSE;
+            if (webkit_navigation_action_is_redirect(action)) preview.error_ = preview.public_page_
+                ? "Preview redirects must use HTTP or HTTPS." : "Preview redirects must stay on the selected local server.";
         }
         webkit_policy_decision_ignore(decision);
         return TRUE;
     }), this);
-    g_signal_connect(view_, "load-changed", G_CALLBACK(+[](WebKitWebView *, WebKitLoadEvent event, gpointer data) {
-        if (event == WEBKIT_LOAD_STARTED) static_cast<IsolatedPreview *>(data)->error_ = nullptr;
+    g_signal_connect(view_, "load-changed", G_CALLBACK(+[](WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+        auto &preview = *static_cast<IsolatedPreview *>(data);
+        if (event == WEBKIT_LOAD_STARTED) preview.error_ = nullptr;
+        if (event == WEBKIT_LOAD_COMMITTED && preview.public_page_)
+            preview.committed_address_ = bounded(webkit_web_view_get_uri(view), 4096);
     }), this);
     g_signal_connect(view_, "load-failed", G_CALLBACK(+[](WebKitWebView *, WebKitLoadEvent, const char *,
         GError *failure, gpointer data) -> gboolean {
         auto &preview = *static_cast<IsolatedPreview *>(data);
         if (!preview.error_ && !g_error_matches(failure, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED))
-            preview.error_ = "Could not load the page from the selected local server.";
+            preview.error_ = preview.public_page_ ? "Could not load this public web page."
+                                                 : "Could not load the page from the selected local server.";
         return TRUE;
     }), this);
     g_signal_connect(view_, "web-process-terminated", G_CALLBACK(+[](WebKitWebView *, WebKitWebProcessTerminationReason, gpointer data) {
@@ -157,13 +190,16 @@ bool IsolatedPreview::create_view(int port) {
 bool IsolatedPreview::open(const std::string &address, const char *owner, std::string &failure) {
     const auto port = loopback_port(address.c_str());
     const auto parent_port = loopback_port(owner);
-    if (port < 1 || port > 65535 || parent_port < 1 || port == parent_port) {
-        failure = "Use an HTTP address on 127.0.0.1 with a development-server port separate from the application.";
+    const auto uri = parse_http(address.c_str());
+    if (!uri || parent_port < 1 || port == parent_port) {
+        failure = "Use a public HTTP or HTTPS address, or an HTTP address on 127.0.0.1 with a separate development-server port.";
         return false;
     }
-    if (!view_ || port != port_) {
+    const bool public_page = port < 1;
+    if (!view_ || public_page || public_page_ || port != port_) {
         close();
-        if (!create_view(port)) {
+        if (!create_view(public_page ? g_uri_get_port(uri.get()) : port, public_page)) {
+            network_.stop();
             failure = "Could not create the isolated preview browser.";
             return false;
         }
@@ -217,7 +253,10 @@ void IsolatedPreview::close() noexcept {
         gtk_overlay_remove_overlay(overlay_, GTK_WIDGET(view_));
         view_ = nullptr;
     }
+    network_.stop();
     port_ = 0;
+    public_page_ = false;
+    committed_address_.clear();
     error_ = nullptr;
 }
 
@@ -232,7 +271,7 @@ void IsolatedPreview::reload() noexcept {
 }
 
 std::string IsolatedPreview::state() const {
-    return "{\"url\":" + json_string(view_ ? bounded(webkit_web_view_get_uri(view_), 4096) : "") +
+    return "{\"url\":" + json_string(public_page_ ? committed_address_ : (view_ ? bounded(webkit_web_view_get_uri(view_), 4096) : "")) +
         ",\"title\":" + json_string(view_ ? bounded(webkit_web_view_get_title(view_), 512) : "") +
         ",\"loading\":" + (view_ && webkit_web_view_is_loading(view_) ? "true" : "false") +
         ",\"canGoBack\":" + (view_ && webkit_web_view_can_go_back(view_) ? "true" : "false") +

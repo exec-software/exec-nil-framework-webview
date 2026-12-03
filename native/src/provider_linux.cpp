@@ -1302,7 +1302,7 @@ nilwebview_provider_v1_configure_spelling(nilwv_context_v1 *context, std::int64_
         }
         auto spelling = std::make_unique<SpellMenu>(window->view, window->manager, std::move(uri));
         if (!spelling->install()) {
-            state.fail(out, NILWV_E_UNAVAILABLE, "Native spelling suggestions need an installed UTF-8 Hunspell dictionary");
+            state.fail(out, NILWV_E_NATIVE, "Could not configure the native editor menu");
             return;
         }
         window->spelling = std::move(spelling);

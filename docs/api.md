@@ -106,8 +106,8 @@ the session locale’s installed UTF-8 Hunspell dictionary and offers correction
 in the native right-click menu. It accepts a physical secondary-button event on
 the exact top-level document and applies a suggestion through the WebView’s
 editor so the application receives its usual input event.
-Ctrl+Z undoes edits in these textareas. Ctrl+Shift+Z or Ctrl+Y redoes them
-through WebKit’s edit history.
+The native menu offers **Undo** and **Redo** with enabled states from
+WebKit’s edit history. Ctrl+Z, Ctrl+Shift+Z, and Ctrl+Y use the same history.
 
 Calling `replace-spelling-words` with the window’s private wordlist enables
 **Add to dictionary**. Pass an empty string for a new list. The UTF-8 list
@@ -116,8 +116,8 @@ is at most 128 bytes. Words are matched with case folding and Unicode
 normalization. The host polls `take-spelling-word` for native selections,
 saves the updated list, and then installs it with `replace-spelling-words`.
 
-This capability is optional. Linux distributions need the Hunspell 1.7 runtime
-and an installed dictionary for the session locale. The provider looks in
+Spelling suggestions are optional. Linux distributions need the Hunspell 1.7
+runtime and an installed dictionary for the session locale. The provider looks in
 `/usr/share/hunspell` by default. Builders can set
 `NILWEBVIEW_SPELL_DICTIONARY_DIR` to the distribution’s installed dictionary
 directory when configuring CMake.

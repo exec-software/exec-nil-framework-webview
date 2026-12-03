@@ -28,27 +28,30 @@ constexpr char script[] = R"JS(
         target.hasAttribute('data-nil-webview-spelling') && target.spellcheck &&
         !target.disabled && !target.readOnly;
     let pending, generation = 0;
-    addEventListener('contextmenu', event => {
-        pending = undefined;
-        const target = event.target;
-        if (!event.isTrusted || event.button !== 2 || !isEditor(target) ||
-            document.activeElement !== target) return;
-        const snapshot = target.value;
-        const {selectionStart, selectionEnd} = target;
+    function wordAt(snapshot, selectionStart, selectionEnd) {
+        if (selectionEnd - selectionStart > 128) return;
         const offset = Math.max(0, selectionStart - 128);
         const limit = Math.min(snapshot.length, selectionEnd + 128);
-        if (selectionEnd - selectionStart > 128) return;
         const sample = snapshot.slice(offset, limit);
         for (const part of sample.matchAll(/[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)*/gu)) {
             const word = part[0], start = offset + part.index, end = start + word.length;
             if (start > selectionStart || end < selectionEnd || word.length > 64 ||
                 (start === offset && offset > 0) || (end === limit && limit < snapshot.length)) continue;
             if (selectionStart !== selectionEnd && (start !== selectionStart || end !== selectionEnd)) continue;
-            const id = ++generation;
-            pending = {id, target, snapshot, start, end};
-            send.postMessage([id, event.clientX, event.clientY, word]);
-            break;
+            return {word, start, end};
         }
+    }
+    addEventListener('contextmenu', event => {
+        pending = undefined;
+        const target = event.target;
+        if (!event.isTrusted || event.button !== 2 || !isEditor(target) ||
+            document.activeElement !== target) return;
+        const snapshot = target.value;
+        const word = wordAt(snapshot, target.selectionStart, target.selectionEnd);
+        const id = ++generation;
+        pending = {id, target, snapshot, word};
+        send.postMessage([id, event.clientX, event.clientY, word?.word ?? '',
+            document.queryCommandEnabled('undo'), document.queryCommandEnabled('redo')]);
     }, true);
     // GTK WebKit can deliver these keys without binding them to its editing
     // commands. Use the editor's existing history after page handlers run.
@@ -61,13 +64,21 @@ constexpr char script[] = R"JS(
             key === 'y' && !event.shiftKey ? 'redo' : '';
         if (command && document.execCommand(command)) event.preventDefault();
     });
-    globalThis.nilwebviewApplySpelling = (id, correction) => {
+    function takeEditor(id) {
         const current = pending;
         pending = undefined;
         if (!current || current.id !== id || !isEditor(current.target) ||
             current.target !== document.activeElement || current.target.value !== current.snapshot) return;
-        current.target.setSelectionRange(current.start, current.end);
+        return current;
+    }
+    globalThis.nilwebviewApplySpelling = (id, correction) => {
+        const current = takeEditor(id);
+        if (!current?.word) return;
+        current.target.setSelectionRange(current.word.start, current.word.end);
         document.execCommand('insertText', false, correction);
+    };
+    globalThis.nilwebviewApplyEditHistory = (id, redo) => {
+        if (takeEditor(id)) document.execCommand(redo ? 'redo' : 'undo');
     };
 })();
 )JS";
@@ -104,7 +115,7 @@ public:
     }
 
     std::optional<std::vector<std::string>> corrections(const std::string &word) {
-        if (spell_(handle_, word.c_str())) return std::nullopt;
+        if (!handle_ || spell_(handle_, word.c_str())) return std::nullopt;
         char **raw = nullptr;
         const int count = suggest_(handle_, &raw, word.c_str());
         struct List {
@@ -163,6 +174,12 @@ std::optional<double> number_at(JSCValue *array, unsigned index) {
     return std::isfinite(number) ? std::optional<double>(number) : std::nullopt;
 }
 
+std::optional<bool> boolean_at(JSCValue *array, unsigned index) {
+    const JavaScriptValue value(jsc_value_object_get_property_at_index(array, index), g_object_unref);
+    if (!value || !jsc_value_is_boolean(value.get())) return std::nullopt;
+    return jsc_value_to_boolean(value.get()) != FALSE;
+}
+
 bool valid_word(const std::string &word) {
     if (word.empty() || word.size() > max_word_bytes || !g_utf8_validate(word.data(), word.size(), nullptr)) return false;
     bool requires_letter = true;
@@ -190,13 +207,15 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         double x, y;
         Clock::time_point time;
         std::string word;
+        bool can_undo, can_redo;
     };
+    enum class ActionKind { correct, learn, undo, redo };
     struct Action {
         std::weak_ptr<State> state;
         std::int64_t id;
         std::uint64_t serial;
         std::string word;
-        bool learn;
+        ActionKind kind;
     };
     WebKitWebView *view;
     std::string uri;
@@ -228,18 +247,21 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         if (!trusted_document() || !jsc_value_is_array(message)) return;
         const auto id = number_at(message, 0), x = number_at(message, 1), y = number_at(message, 2);
         if (!id || *id < 1 || *id > 9007199254740991.0 || std::trunc(*id) != *id || !x || !y) return;
+        const auto can_undo = boolean_at(message, 4), can_redo = boolean_at(message, 5);
+        if (!can_undo || !can_redo) return;
         const JavaScriptValue word(jsc_value_object_get_property_at_index(message, 3), g_object_unref);
         if (!word || !jsc_value_is_string(word.get())) return;
         const std::unique_ptr<GBytes, decltype(&g_bytes_unref)> bytes(jsc_value_to_string_as_bytes(word.get()), g_bytes_unref);
         if (!bytes) return;
         gsize size = 0;
         const auto *text = static_cast<const char *>(g_bytes_get_data(bytes.get(), &size));
-        if (!size || size > max_word_bytes || !text || !g_utf8_validate(text, size, nullptr)) return;
-        std::string spelling(text, size);
-        if (valid_word(spelling)) pending = Target{static_cast<std::int64_t>(*id), *x, *y, Clock::now(), std::move(spelling)};
+        std::string spelling;
+        if (text && size && size <= max_word_bytes) spelling.assign(text, size);
+        if (!valid_word(spelling)) spelling.clear();
+        pending = Target{static_cast<std::int64_t>(*id), *x, *y, Clock::now(), std::move(spelling), *can_undo, *can_redo};
     }
 
-    void append_corrections(WebKitContextMenu *menu, WebKitHitTestResult *hit) {
+    void append_editor_items(WebKitContextMenu *menu, WebKitHitTestResult *hit) {
         active = 0;
         const auto target = std::exchange(pending, std::nullopt);
         if (!target || !trusted_document() || !webkit_hit_test_result_context_is_editable(hit) ||
@@ -254,13 +276,16 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         const auto zoom = webkit_web_view_get_zoom_level(view);
         if (!native || !gtk_widget_compute_point(GTK_WIDGET(native), widget, &position, &local) ||
             std::abs(local.x - target->x * zoom) > 2 || std::abs(local.y - target->y * zoom) > 2) return;
-        if (personal_words.count(folded_word(target->word))) return;
-        const auto choices = dictionary.corrections(target->word);
-        if (!choices) return;
         active = ++serial;
         webkit_context_menu_prepend(menu, webkit_context_menu_item_new_separator());
+        prepend_action(menu, "nilwebview-edit-redo", "Redo", *target, "", ActionKind::redo, target->can_redo);
+        prepend_action(menu, "nilwebview-edit-undo", "Undo", *target, "", ActionKind::undo, target->can_undo);
+        if (target->word.empty() || personal_words.count(folded_word(target->word))) return;
+        const auto choices = dictionary.corrections(target->word);
+        if (!choices) return;
+        webkit_context_menu_prepend(menu, webkit_context_menu_item_new_separator());
         if (can_learn(target->word))
-            prepend_action(menu, "nilwebview-learn-spelling", "Add to dictionary", *target, target->word, true);
+            prepend_action(menu, "nilwebview-learn-spelling", "Add to dictionary", *target, target->word, ActionKind::learn);
         if (choices->empty()) {
             const std::unique_ptr<GSimpleAction, decltype(&g_object_unref)> unavailable(
                 g_simple_action_new("nilwebview-no-spelling-suggestions", nullptr), g_object_unref);
@@ -272,15 +297,16 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         unsigned index = 0;
         for (auto word = choices->rbegin(); word != choices->rend(); ++word) {
             const auto name = "nilwebview-correct-spelling-" + std::to_string(index++);
-            prepend_action(menu, name.c_str(), word->c_str(), *target, *word, false);
+            prepend_action(menu, name.c_str(), word->c_str(), *target, *word, ActionKind::correct);
         }
     }
 
     void prepend_action(WebKitContextMenu *menu, const char *name, const char *label,
-                        const Target &target, const std::string &word, bool learn) {
-        auto action = std::make_unique<Action>(Action{weak_from_this(), target.id, active, word, learn});
+                        const Target &target, const std::string &word, ActionKind kind, bool enabled = true) {
+        auto action = std::make_unique<Action>(Action{weak_from_this(), target.id, active, word, kind});
         const std::unique_ptr<GSimpleAction, decltype(&g_object_unref)> native_action(
             g_simple_action_new(name, nullptr), g_object_unref);
+        g_simple_action_set_enabled(native_action.get(), enabled);
         g_signal_connect_data(native_action.get(), "activate",
             G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer data) {
                 const auto &action = *static_cast<Action *>(data);
@@ -295,15 +321,19 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
     void apply(const Action &action) {
         if (active != action.serial || !trusted_document() || !gtk_widget_get_mapped(GTK_WIDGET(view))) return;
         active = 0;
-        if (action.learn) {
+        if (action.kind == ActionKind::learn) {
             const auto key = folded_word(action.word);
             if (can_learn(action.word) && !personal_words.count(key) &&
                 std::none_of(learned_words.begin(), learned_words.end(), [&](const auto &word) { return folded_word(word) == key; }))
                 learned_words.push_back(action.word);
             return;
         }
-        const auto call = "globalThis.nilwebviewApplySpelling?.(" + std::to_string(action.id) + "," +
-            json_string(action.word) + ");";
+        std::string call;
+        if (action.kind == ActionKind::correct)
+            call = "globalThis.nilwebviewApplySpelling?.(" + std::to_string(action.id) + "," + json_string(action.word) + ");";
+        else
+            call = "globalThis.nilwebviewApplyEditHistory?.(" + std::to_string(action.id) + "," +
+                (action.kind == ActionKind::redo ? "true" : "false") + ");";
         webkit_web_view_evaluate_javascript(view, call.c_str(), call.size(), world, nullptr, nullptr, nullptr, nullptr);
     }
 };
@@ -318,7 +348,7 @@ SpellMenu::~SpellMenu() {
 }
 
 bool SpellMenu::install() {
-    if (!state_->dictionary.open()) return false;
+    state_->dictionary.open();
     message_handler_ = g_signal_connect(manager_, "script-message-received::nilwebviewSpelling",
         G_CALLBACK(+[](WebKitUserContentManager *, JSCValue *value, gpointer data) {
             auto &state = *static_cast<State *>(data);
@@ -335,7 +365,7 @@ bool SpellMenu::install() {
     menu_handler_ = g_signal_connect(state_->view, "context-menu",
         G_CALLBACK(+[](WebKitWebView *, WebKitContextMenu *menu, WebKitHitTestResult *hit, gpointer data) -> gboolean {
             auto &state = *static_cast<State *>(data);
-            try { state.append_corrections(menu, hit); } catch (...) { state.active = 0; }
+            try { state.append_editor_items(menu, hit); } catch (...) { state.active = 0; }
             return FALSE;
         }), state_.get());
     return true;

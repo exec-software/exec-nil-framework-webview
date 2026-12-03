@@ -54,3 +54,17 @@ end paragraph
 public cancel-preview-snapshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
     give wv-preview with owner.handle, 11, ticket
 end paragraph
+
+!!! A fixed read of the active mapped Preview. The isolated WebKit context
+!!! supplies rendered text and its bounded console diagnostics when available.
+public begin-preview-inspection receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 12, ""
+end paragraph
+
+public poll-preview-inspection receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 13, ticket
+end paragraph
+
+public cancel-preview-inspection receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 14, ticket
+end paragraph

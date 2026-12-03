@@ -165,7 +165,7 @@ struct LinuxWindow final : nilwebview::Window {
         stopped = true;
         if (inspector) inspector->close();
         if (spelling) spelling->document_changed();
-        if (preview) preview->cancel_snapshot();
+        if (preview) preview->cancel_observations();
         revoke_microphone();
         initial_policy = false;
         fragment_navigation = false;
@@ -248,7 +248,7 @@ struct LinuxContext final : Context {
                 if (window->failed || fatal()) window->cancel_native();
                 else {
                     window->check_microphone();
-                    if (window->preview) window->preview->check_snapshot();
+                    if (window->preview) window->preview->check_observations();
                     if (window->chooser_dialog && window->operation != window->chooser_operation)
                         window->close_chooser_dialog();
                 }
@@ -1607,6 +1607,23 @@ nilwebview_provider_v1_preview(nilwv_context_v1 *context, std::int64_t id, std::
                 return;
             }
             const auto result = window->preview->snapshot(command, argument);
+            if (result.code) state.fail(out, result.code, result.text);
+            else state.text(out, result.text);
+            return;
+        }
+        if (command >= NILWV_PREVIEW_INSPECT_BEGIN && command <= NILWV_PREVIEW_INSPECT_CANCEL) {
+            const bool beginning = command == NILWV_PREVIEW_INSPECT_BEGIN;
+            if (beginning ? !argument.empty() :
+                argument.empty() || argument.size() > 19 || argument.front() == '0' ||
+                argument.find_first_not_of("0123456789") != std::string::npos) {
+                state.fail(out, NILWV_E_ARGUMENT, "Invalid Preview inspection ticket");
+                return;
+            }
+            if (!window->preview) {
+                state.fail(out, NILWV_E_NOT_READY, "Open an owned Preview before inspecting it");
+                return;
+            }
+            const auto result = window->preview->inspect(command, argument);
             if (result.code) state.fail(out, result.code, result.text);
             else state.text(out, result.text);
             return;

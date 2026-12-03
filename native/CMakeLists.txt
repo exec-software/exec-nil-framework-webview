@@ -50,6 +50,16 @@ if(NILWEBVIEW_BUILD_PROVIDER)
         pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4>=4.0)
         pkg_check_modules(WEBKIT6 REQUIRED IMPORTED_TARGET webkitgtk-6.0>=2.44)
         pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
+        pkg_check_modules(WEBKIT_EXTENSION6 IMPORTED_TARGET webkitgtk-web-process-extension-6.0>=2.44)
+        if(WEBKIT_EXTENSION6_FOUND)
+            add_library(nilwebview-preview-inspection SHARED src/preview_inspection_extension_linux.cpp)
+            target_compile_features(nilwebview-preview-inspection PRIVATE cxx_std_17)
+            target_link_libraries(nilwebview-preview-inspection PRIVATE PkgConfig::WEBKIT_EXTENSION6)
+            set_target_properties(nilwebview-preview-inspection PROPERTIES
+                CXX_EXTENSIONS OFF CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+                LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/preview-inspection")
+            install(TARGETS nilwebview-preview-inspection LIBRARY DESTINATION providers/preview-inspection)
+        endif()
         add_executable(nilwebview-open-text src/open_text_linux.c)
         target_link_libraries(nilwebview-open-text PRIVATE PkgConfig::GIO)
         install(TARGETS nilwebview-open-text RUNTIME DESTINATION bin)
@@ -63,7 +73,7 @@ if(NILWEBVIEW_BUILD_PROVIDER)
         set(NILWEBVIEW_SPELL_DICTIONARY_DIR "/usr/share/hunspell" CACHE PATH "Installed UTF-8 Hunspell dictionaries")
         function(add_linux_webkit_provider target)
             add_library(${target} SHARED src/provider_linux.cpp src/client_chrome_linux.cpp
-                src/isolated_preview_linux.cpp src/owned_snapshot_linux.cpp src/preview_network_linux.cpp src/desktop_tray_linux.cpp
+                src/isolated_preview_linux.cpp src/owned_snapshot_linux.cpp src/owned_inspection_linux.cpp src/preview_network_linux.cpp src/desktop_tray_linux.cpp
                 src/web_inspector_linux.cpp src/spell_menu_linux.cpp)
             target_compile_definitions(${target} PRIVATE NILWV_SPELL_DICTIONARY_DIR="${NILWEBVIEW_SPELL_DICTIONARY_DIR}")
             target_link_libraries(${target} PRIVATE PkgConfig::GTK4 PkgConfig::WEBKIT6 nilwebview_shared ${CMAKE_DL_LIBS})

@@ -11,6 +11,7 @@
 #define NILWV_PREVIEW_SNAPSHOT_MAX_PIXELS UINT64_C(4194304)
 #define NILWV_PREVIEW_SNAPSHOT_MAX_PNG UINT64_C(20971520)
 #define NILWV_PREVIEW_SNAPSHOT_CHUNK UINT64_C(196608)
+#define NILWV_PREVIEW_INSPECT_MAX_REPLY UINT64_C(65536)
 
 enum nilwv_preview_command_v1 {
     NILWV_PREVIEW_OPEN = 1,
@@ -23,7 +24,10 @@ enum nilwv_preview_command_v1 {
     NILWV_PREVIEW_SNAPSHOT_BEGIN = 8,
     NILWV_PREVIEW_SNAPSHOT_POLL = 9,
     NILWV_PREVIEW_SNAPSHOT_READ = 10,
-    NILWV_PREVIEW_SNAPSHOT_CANCEL = 11
+    NILWV_PREVIEW_SNAPSHOT_CANCEL = 11,
+    NILWV_PREVIEW_INSPECT_BEGIN = 12,
+    NILWV_PREVIEW_INSPECT_POLL = 13,
+    NILWV_PREVIEW_INSPECT_CANCEL = 14
 };
 
 /* OPEN accepts an HTTP IPv4 loopback URL with an explicit port, distinct
@@ -42,6 +46,12 @@ enum nilwv_preview_command_v1 {
  * view changes, cancellation, deadline, or disposal. Results never contain
  * a filename or bytes from a different surface. Older providers may reject
  * these additive commands. All successful results use result.number = 0. */
+/* Inspection BEGIN takes empty text and returns an owner-scoped decimal
+ * ticket. POLL takes the ticket and returns {"status":"pending"} or an object
+ * with status "ready", URL, title, rendered text, truncation flag, total
+ * message count, and a bounded array of console warnings/errors. CANCEL
+ * releases that ticket. The fixed inspection never takes script from callers
+ * and observes only the mapped owned Preview, never its parent document. */
 typedef void (NILWV_CALL *nilwv_preview_v1_fn)(
     nilwv_context_v1 *, int64_t, int64_t, nilwv_text_v1, nilwv_result_v1 *);
 

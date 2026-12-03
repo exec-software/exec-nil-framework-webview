@@ -107,6 +107,12 @@ The provider output is normally `build/native/libnilwebview.so` on Linux,
 Resolve the actual output to an absolute path; loading code from an arbitrary
 download or untrusted writable directory is not a supported trust boundary.
 
+With the WebKitGTK web-process extension development files installed, the Linux
+build can inspect the rendered text and console diagnostics of its currently
+visible isolated Preview. Install `preview-inspection/libnilwebview-preview-inspection.so`
+beside the provider. Only the Preview's isolated WebKit context loads it. The
+Matrix Preview API returns a bounded observation through a window-owned ticket.
+
 The Linux build also produces `build/native/nilwebview-open-text`. An application
 can run it from a verified working directory with that directory’s absolute
 path, a single local filename, `text/plain` or `text/markdown`, and the

@@ -63,9 +63,24 @@ end paragraph
 
 exercise receives surface as Window, managed as boolean returns number begin paragraph
     when not (wait-ready with surface) then give 1 end when
+    when (set-window-resizable with surface, no).is-error with nothing then give 29 end when
+    when (set-window-resizable with surface, yes).is-error with nothing then give 30 end when
+    when (set-window-transparent with surface, no).is-error with nothing then give 31 end when
+    when managed then
+        when (window-work-area with surface).is-error with nothing then give 32 end when
+        when (set-window-taskbar-visible with surface, no).is-error with nothing then give 33 end when
+    end when
+    when not managed then
+        when (set-window-taskbar-visible with surface, no).is-ok with nothing then give 36 end when
+        when (show-window-inactive with surface).is-ok with nothing then give 37 end when
+    end when
     when (set-window-decorated with surface, no).is-error with nothing then give 25 end when
     when not (wait-state with surface, "decorated", no) then give 26 end when
-    when (show-window with surface).is-error with nothing then give 2 end when
+    when managed then
+        when (show-window-inactive with surface).is-error with nothing then give 34 end when
+        when (set-window-taskbar-visible with surface, yes).is-error with nothing then give 35 end when
+    end when
+    when not managed and (show-window with surface).is-error with nothing then give 2 end when
     when (set-window-decorated with surface, yes).is-error with nothing then give 27 end when
     when not (wait-state with surface, "decorated", yes) then give 28 end when
     when not (wait-state with surface, "above-supported", managed) then give 3 end when

@@ -41,6 +41,8 @@ struct LinuxWindow final : nilwebview::Window {
     GtkOverlay *overlay = nullptr;
     WebKitWebView *view = nullptr;
     WebKitUserContentManager *manager = nullptr;
+    GtkCssProvider *transparent_style = nullptr;
+    GdkRGBA original_background{};
     std::unique_ptr<ClientChrome> client_chrome;
     std::unique_ptr<IsolatedPreview> preview;
     GtkFileChooserNative *chooser_dialog = nullptr;
@@ -87,6 +89,7 @@ struct LinuxWindow final : nilwebview::Window {
     }
     void shutdown() noexcept {
         cancel_native();
+        g_clear_object(&transparent_style);
         client_chrome.reset();
         preview.reset();
         if (manager) {
@@ -833,6 +836,16 @@ void request_keep_above(LinuxContext &state, GtkWindow *shell, bool enabled, nil
 }
 
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+GdkRectangle monitor_work_area(GdkMonitor *monitor) noexcept {
+    GdkRectangle rectangle{};
+    if (monitor) {
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gdk_x11_monitor_get_workarea(monitor, &rectangle);
+        G_GNUC_END_IGNORE_DEPRECATIONS
+    }
+    return rectangle;
+}
+
 GdkRectangle work_area(GdkSurface *surface, int x, int y) noexcept {
     auto *display = gdk_surface_get_display(surface);
     auto *monitors = gdk_display_get_monitors(display);
@@ -845,18 +858,24 @@ GdkRectangle work_area(GdkSurface *surface, int x, int y) noexcept {
         gdk_monitor_get_geometry(monitor.get(), &monitor_rect);
         if (x < monitor_rect.x || y < monitor_rect.y || x >= monitor_rect.x + monitor_rect.width ||
             y >= monitor_rect.y + monitor_rect.height) continue;
-        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-        gdk_x11_monitor_get_workarea(monitor.get(), &monitor_rect);
-        G_GNUC_END_IGNORE_DEPRECATIONS
-        return monitor_rect;
+        return monitor_work_area(monitor.get());
     }
-    GdkRectangle fallback{};
-    if (auto *monitor = gdk_display_get_monitor_at_surface(display, surface)) {
-        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-        gdk_x11_monitor_get_workarea(monitor, &fallback);
-        G_GNUC_END_IGNORE_DEPRECATIONS
+    return monitor_work_area(gdk_display_get_monitor_at_surface(display, surface));
+}
+
+void report_work_area(LinuxContext &state, GtkWindow *shell, GdkDisplay *display, nilwv_result_v1 *out) {
+    auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
+    auto *monitor = surface && gtk_widget_get_mapped(GTK_WIDGET(shell))
+        ? gdk_display_get_monitor_at_surface(display, surface) : nullptr;
+    const std::unique_ptr<GdkMonitor, decltype(&g_object_unref)> fallback(monitor ? nullptr :
+        GDK_MONITOR(g_list_model_get_item(gdk_display_get_monitors(display), 0)), g_object_unref);
+    const auto area = monitor_work_area(monitor ? monitor : fallback.get());
+    if (area.width < 1 || area.height < 1) {
+        state.fail(out, NILWV_E_UNAVAILABLE, "No monitor work area is available");
+        return;
     }
-    return fallback;
+    state.text(out, "{\"x\":" + std::to_string(area.x) + ",\"y\":" + std::to_string(area.y) +
+        ",\"width\":" + std::to_string(area.width) + ",\"height\":" + std::to_string(area.height) + "}");
 }
 
 void x11_window_bounds(LinuxContext &state, GdkSurface *surface, GdkRectangle requested, bool query, nilwv_result_v1 *out) {
@@ -909,6 +928,65 @@ void x11_window_bounds(LinuxContext &state, GdkSurface *surface, GdkRectangle re
     else state.fail(out, NILWV_E_NATIVE, "The saved window rectangle could not be sent");
 }
 #endif
+
+void set_transparent_background(LinuxContext &state, LinuxWindow &window, bool enabled, nilwv_result_v1 *out) {
+    auto *display = gtk_widget_get_display(GTK_WIDGET(window.shell));
+    if (enabled && (!gdk_display_is_composited(display) || !gdk_display_is_rgba(display))) {
+        state.fail(out, NILWV_E_UNAVAILABLE, "Transparent WebView windows require an alpha-composited display");
+        return;
+    }
+    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+    auto *shell_style = gtk_widget_get_style_context(GTK_WIDGET(window.shell));
+    auto *overlay_style = gtk_widget_get_style_context(GTK_WIDGET(window.overlay));
+    if (enabled && !window.transparent_style) {
+        window.transparent_style = gtk_css_provider_new();
+        gtk_css_provider_load_from_data(window.transparent_style,
+            "* { background-color: transparent; background-image: none; box-shadow: none; }", -1);
+        gtk_style_context_add_provider(shell_style, GTK_STYLE_PROVIDER(window.transparent_style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        gtk_style_context_add_provider(overlay_style, GTK_STYLE_PROVIDER(window.transparent_style), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+        webkit_web_view_get_background_color(window.view, &window.original_background);
+        const GdkRGBA transparent{};
+        webkit_web_view_set_background_color(window.view, &transparent);
+    } else if (!enabled && window.transparent_style) {
+        gtk_style_context_remove_provider(shell_style, GTK_STYLE_PROVIDER(window.transparent_style));
+        gtk_style_context_remove_provider(overlay_style, GTK_STYLE_PROVIDER(window.transparent_style));
+        webkit_web_view_set_background_color(window.view, &window.original_background);
+        g_clear_object(&window.transparent_style);
+    }
+    G_GNUC_END_IGNORE_DEPRECATIONS
+    success(out);
+}
+
+void apply_x11_presentation(LinuxContext &state, GtkWindow *shell, std::int64_t command, nilwv_result_v1 *out) {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+    auto *display = gtk_widget_get_display(GTK_WIDGET(shell));
+    if (GDK_IS_X11_DISPLAY(display)) {
+        const bool inactive = command == NILWV_WINDOW_SHOW_INACTIVE;
+        auto *screen = gdk_x11_display_get_screen(display);
+        const auto *hint = inactive ? "_NET_WM_USER_TIME" : "_NET_WM_STATE_SKIP_TASKBAR";
+        if (gdk_x11_screen_supports_net_wm_hint(screen, hint)) {
+            gtk_widget_realize(GTK_WIDGET(shell));
+            auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
+            if (GDK_IS_X11_SURFACE(surface)) {
+                if (inactive) {
+                    gdk_x11_surface_set_user_time(surface, 0);
+                    gtk_widget_set_visible(GTK_WIDGET(shell), TRUE);
+                } else {
+                    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+                    gdk_x11_surface_set_skip_taskbar_hint(surface, command == NILWV_WINDOW_SKIP_TASKBAR);
+                    G_GNUC_END_IGNORE_DEPRECATIONS
+                }
+                success(out);
+                return;
+            }
+        }
+    }
+#else
+    (void)shell;
+    (void)command;
+#endif
+    state.fail(out, NILWV_E_UNAVAILABLE, "This window presentation option requires a supporting X11 window manager");
+}
 } // namespace
 
 extern "C" NILWV_EXPORT const nilwv_api_v1 *NILWV_CALL
@@ -934,6 +1012,17 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         case NILWV_WINDOW_DECORATE: gtk_window_set_decorated(shell, TRUE); break;
         case NILWV_WINDOW_UNDECORATE: gtk_window_set_decorated(shell, FALSE); break;
         case NILWV_WINDOW_HIDE: gtk_widget_set_visible(GTK_WIDGET(shell), FALSE); break;
+        case NILWV_WINDOW_FIX_SIZE: gtk_window_set_resizable(shell, FALSE); break;
+        case NILWV_WINDOW_ALLOW_RESIZE: gtk_window_set_resizable(shell, TRUE); break;
+        case NILWV_WINDOW_CLEAR_BACKGROUND:
+        case NILWV_WINDOW_RESTORE_BACKGROUND:
+            set_transparent_background(state, *window, command == NILWV_WINDOW_CLEAR_BACKGROUND, out);
+            return;
+        case NILWV_WINDOW_SKIP_TASKBAR:
+        case NILWV_WINDOW_USE_TASKBAR:
+        case NILWV_WINDOW_SHOW_INACTIVE:
+            apply_x11_presentation(state, shell, command, out);
+            return;
         case NILWV_WINDOW_KEEP_ABOVE:
         case NILWV_WINDOW_CLEAR_ABOVE:
             request_keep_above(state, shell, command == NILWV_WINDOW_KEEP_ABOVE, out);
@@ -1039,6 +1128,17 @@ nilwebview_provider_v1_window_bounds(nilwv_context_v1 *context, std::int64_t id,
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
         auto window = get_window(state, id, out);
         if (!window) return;
+        if (!x && !y && width == -1 && height == -1) {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+            auto *display = gtk_widget_get_display(GTK_WIDGET(window->shell));
+            if (GDK_IS_X11_DISPLAY(display)) {
+                report_work_area(state, window->shell, display, out);
+                return;
+            }
+#endif
+            state.fail(out, NILWV_E_UNAVAILABLE, "Native monitor work areas are available on X11");
+            return;
+        }
         const bool query = !x && !y && !width && !height;
         if (!query && (x < -100000 || x > 100000 || y < -100000 || y > 100000 ||
                        width < 1 || width > 16384 || height < 1 || height > 16384)) {

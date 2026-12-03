@@ -23,7 +23,14 @@ enum nilwv_window_control_command_v1 {
     NILWV_WINDOW_CLEAR_ABOVE = 7,
     NILWV_WINDOW_DECORATE = 8,
     NILWV_WINDOW_UNDECORATE = 9,
-    NILWV_WINDOW_HIDE = 10
+    NILWV_WINDOW_HIDE = 10,
+    NILWV_WINDOW_FIX_SIZE = 11,
+    NILWV_WINDOW_ALLOW_RESIZE = 12,
+    NILWV_WINDOW_CLEAR_BACKGROUND = 13,
+    NILWV_WINDOW_RESTORE_BACKGROUND = 14,
+    NILWV_WINDOW_SKIP_TASKBAR = 15,
+    NILWV_WINDOW_USE_TASKBAR = 16,
+    NILWV_WINDOW_SHOW_INACTIVE = 17
 };
 
 #define NILWV_WINDOW_STATE_MINIMIZED INT64_C(1)
@@ -55,9 +62,11 @@ typedef void (NILWV_CALL *nilwv_configure_chrome_v1_fn)(
     nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
 
 /* A rectangle uses logical screen coordinates and client dimensions. All
- * four inputs zero request the current bounds as a JSON object. Other calls
- * request a rectangle through the native window manager and return empty text
- * on acceptance. Poll and query again to observe the applied rectangle. */
+ * four inputs zero request the current bounds as a JSON object. Zero x/y
+ * and -1 width/height request the monitor work area, including before the
+ * window is shown. Other calls request a rectangle through the native window
+ * manager and return empty text on acceptance. Poll and query again to observe
+ * the applied rectangle. */
 typedef void (NILWV_CALL *nilwv_window_bounds_v1_fn)(
     nilwv_context_v1 *, int64_t, int64_t, int64_t, int64_t, int64_t, nilwv_result_v1 *);
 

@@ -48,6 +48,23 @@ public hide-window receives surface as Window returns Result of boolean, text be
     give window-control-accepted with surface, 10
 end paragraph
 
+public set-window-resizable receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 12 otherwise give 11 end when)
+end paragraph
+
+!!! An alpha background needs a compositing display. An unavailable native feature returns an error.
+public set-window-transparent receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 13 otherwise give 14 end when)
+end paragraph
+
+public set-window-taskbar-visible receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 16 otherwise give 15 end when)
+end paragraph
+
+public show-window-inactive receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 17
+end paragraph
+
 public set-window-maximized receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
     give window-control-accepted with surface, (when enabled give 2 otherwise give 3 end when)
 end paragraph
@@ -90,6 +107,11 @@ wv-window-bounds receives handle as number, x as number, y as number, width as n
 !!! Read native screen coordinates and client size as JSON.
 public window-bounds receives surface as Window returns Result of text, text begin paragraph
     give wv-window-bounds with surface.handle, 0, 0, 0, 0
+end paragraph
+
+!!! Read the available monitor rectangle in logical screen coordinates, including before presentation.
+public window-work-area receives surface as Window returns Result of text, text begin paragraph
+    give wv-window-bounds with surface.handle, 0, 0, -1, -1
 end paragraph
 
 !!! Request a screen rectangle for a shown window. Observe it after polling.

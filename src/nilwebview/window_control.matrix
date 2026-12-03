@@ -69,3 +69,13 @@ public configure-modal-window receives child as Window, parent as Window returns
         when Result.Ok holding status then give Result.Ok holding (status equals 1)
     end consider
 end paragraph
+
+@intrinsic("webview.v1.configure_chrome")
+wv-configure-chrome receives handle as number, address as text returns Result of number, text
+
+public configure-client-chrome receives surface as Window, address as text returns Result of boolean, text begin paragraph
+    consider wv-configure-chrome with surface.handle, address
+        when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

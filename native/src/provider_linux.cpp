@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 // GTK4 / WebKitGTK 6 only. Message provenance is deliberately unavailable.
 #include "provider_shared.hpp"
+#include "client_chrome_linux.hpp"
 #include "nilwebview/window_control_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
@@ -33,6 +34,7 @@ struct LinuxWindow final : nilwebview::Window {
     GtkWindow *shell = nullptr;
     WebKitWebView *view = nullptr;
     WebKitUserContentManager *manager = nullptr;
+    std::unique_ptr<ClientChrome> client_chrome;
     GtkFileChooserNative *folder_dialog = nullptr;
     GCancellable *script_cancel = nullptr;
     GCancellable *fragment_cancel = nullptr;
@@ -77,6 +79,7 @@ struct LinuxWindow final : nilwebview::Window {
     }
     void shutdown() noexcept {
         cancel_native();
+        client_chrome.reset();
         if (manager) {
             webkit_user_content_manager_unregister_script_message_handler(manager, "nilwebview", nullptr);
             webkit_user_content_manager_remove_all_scripts(manager);
@@ -214,6 +217,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
 void load_changed(WebKitWebView *, WebKitLoadEvent event, gpointer data) noexcept {
     callback(data, [&](LinuxContext &state, const auto &window) {
         if (event == WEBKIT_LOAD_STARTED) {
+            if (window->client_chrome) window->client_chrome->document_changed();
             window->load_started = true;
             window->fragment_navigation = false;
             return;
@@ -238,6 +242,12 @@ void load_changed(WebKitWebView *, WebKitLoadEvent event, gpointer data) noexcep
                     window->policy_cancelled ? NILWV_FAILURE_CANCELLED : NILWV_FAILURE_NATIVE);
             }
         }
+    });
+}
+
+void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept {
+    callback(data, [](LinuxContext &, const auto &window) {
+        if (window->client_chrome) window->client_chrome->document_uri_changed();
     });
 }
 
@@ -506,6 +516,7 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
             connect_signal(window->view, "close", G_CALLBACK(script_close), window);
             connect_signal(window->view, "script-dialog", G_CALLBACK(script_dialog), window);
             connect_signal(window->view, "load-changed", G_CALLBACK(load_changed), window);
+            connect_signal(window->view, "notify::uri", G_CALLBACK(document_uri_changed), window);
             connect_signal(window->view, "load-failed", G_CALLBACK(load_failed), window);
             connect_signal(window->view, "decide-policy", G_CALLBACK(decide_policy), window);
             connect_signal(window->view, "web-process-terminated", G_CALLBACK(web_process_terminated), window);
@@ -848,6 +859,32 @@ nilwebview_provider_v1_configure_modal(nilwv_context_v1 *context, std::int64_t c
         gtk_window_set_transient_for(child->shell, parent->shell);
         gtk_window_set_modal(child->shell, TRUE);
         gtk_window_set_resizable(child->shell, FALSE);
+        success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_configure_chrome(nilwv_context_v1 *context, std::int64_t id,
+                                      nilwv_text_v1 document, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        std::string uri;
+        if (!window || !state.read_text(document, uri, out, false)) return;
+        if (!navigation_uri(uri) || uri.find('#') != std::string::npos ||
+            gtk_widget_get_visible(GTK_WIDGET(window->shell)) || window->client_chrome) {
+            state.fail(out, NILWV_E_ARGUMENT, "Configure a trusted WebView document before showing it");
+            return;
+        }
+        if (!client_chrome_supported(window->shell)) {
+            state.fail(out, NILWV_E_UNAVAILABLE, "Client chrome requires a supported native window manager");
+            return;
+        }
+        auto chrome = std::make_unique<ClientChrome>(window->shell, window->view, window->manager, std::move(uri));
+        if (!chrome->install()) {
+            state.fail(out, NILWV_E_NATIVE, "Could not install the isolated WebView client chrome");
+            return;
+        }
+        window->client_chrome = std::move(chrome);
         success(out);
     });
 }

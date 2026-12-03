@@ -34,6 +34,7 @@ They use the same opaque window handle and UI thread as the base API.
 | `set-window-always-on-top(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request keep-above on a shown window with a compatible window manager. |
 | `set-window-decorated(surface: Window, enabled: boolean)` | `Result of boolean, text` | Set the native decoration preference. Apply before showing the window for custom browser chrome. |
 | `configure-modal-window(child: Window, parent: Window)` | `Result of boolean, text` | Set a fixed-size modal child with a native transient parent. Wait for both windows to become ready and configure the child before showing it. |
+| `configure-client-chrome(surface: Window, address: text)` | `Result of boolean, text` | Use document regions for the native frame on a supported window manager. Call after `Ready` and before navigating to the specified trusted document or showing the window. |
 
 `WindowStatus` has boolean fields `minimized`, `maximized`, `fullscreen`,
 `always-on-top`, `always-on-top-supported`, and `decorated`. The decoration
@@ -45,6 +46,16 @@ unsupported provider or desktop reports an error for the unavailable request.
 The parent and child must belong to the same execution context and use distinct
 handles. The application owns both windows and should close the child when it
 closes the parent.
+
+For client chrome, the exact document may mark its title bar with
+`data-nil-webview-region="drag"` and mark nested controls with
+`data-nil-webview-region="no-drag"`. Only the top document at the configured
+URI participates. WebKitGTK publishes the regions from an isolated script
+world and GDK requires a real mouse gesture to move, resize, or maximize.
+Resizable normal windows gain resize edges and corners, and double-clicking a
+draggable region toggles maximization. The GTK provider supports the feature
+on X11 with EWMH move/resize support. Native decorations are kept until the
+trusted document lays out a drag region, and on desktops where the request fails.
 
 `Window.handle` and `Operation.id` are opaque numbers, checked against the
 execution context and lifetime. Do not fabricate them or persist them across

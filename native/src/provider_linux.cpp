@@ -10,6 +10,7 @@
 #include "nilwebview/tray_v1.h"
 #include "nilwebview/window_control_v1.h"
 #include "nilwebview/microphone_v1.h"
+#include "nilwebview/spelling_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
 #include <X11/Xatom.h>
@@ -1306,6 +1307,34 @@ nilwebview_provider_v1_configure_spelling(nilwv_context_v1 *context, std::int64_
         }
         window->spelling = std::move(spelling);
         success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_spelling_words(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
+                                     nilwv_text_v1 argument, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        if (!window->spelling) {
+            state.fail(out, NILWV_E_UNAVAILABLE, "Configure native spelling before installing a wordlist");
+            return;
+        }
+        if (command == NILWV_SPELLING_WORDS_TAKE && !argument.size) {
+            state.text(out, window->spelling->take_learned_word());
+            return;
+        }
+        if (command != NILWV_SPELLING_WORDS_REPLACE || argument.size > NILWV_SPELLING_WORDS_MAX_BYTES) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid spelling wordlist command or argument");
+            return;
+        }
+        std::string words;
+        if (!state.read_text(argument, words, out)) return;
+        if (!window->spelling->replace_words(words)) {
+            state.fail(out, NILWV_E_ARGUMENT, "A spelling wordlist must contain at most 1024 plain words");
+            return;
+        }
+        success(out, 0);
     });
 }
 

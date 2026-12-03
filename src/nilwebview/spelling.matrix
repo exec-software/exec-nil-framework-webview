@@ -7,6 +7,9 @@ read nilwebview.types
 @intrinsic("webview.v1.configure_spelling")
 wv-configure-spelling receives handle as number, address as text returns Result of number, text
 
+@intrinsic("webview.v1.spelling_words")
+wv-spelling-words receives handle as number, command as number, words as text returns Result of text, text
+
 !!! Add native dictionary suggestions to explicitly marked textareas in the
 !!! trusted document. The provider may have no installed dictionary.
 public configure-spelling receives surface as Window, address as text returns Result of boolean, text begin paragraph
@@ -14,4 +17,18 @@ public configure-spelling receives surface as Window, address as text returns Re
         when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)
         when Result.Error holding failure then give nil.std.core::Result.Error holding failure
     end consider
+end paragraph
+
+!!! Replace the private words for this configured window. The UTF-8 list has
+!!! one word per line, or empty text to enable learning with an empty list.
+public replace-spelling-words receives surface as Window, words as text returns Result of boolean, text begin paragraph
+    consider wv-spelling-words with surface.handle, 1, words
+        when Result.Ok holding accepted then give nil.std.core::Result.Ok holding yes
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph
+
+!!! Consume the next word chosen through Add to dictionary, or empty text.
+public take-spelling-word receives surface as Window returns Result of text, text begin paragraph
+    give wv-spelling-words with surface.handle, 2, ""
 end paragraph

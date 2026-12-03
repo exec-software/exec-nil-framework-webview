@@ -1,21 +1,25 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 #include "spell_menu_linux.hpp"
 #include "provider_shared.hpp"
+#include "nilwebview/spelling_v1.h"
 #include <gtk/gtk.h>
 #include <dlfcn.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <optional>
+#include <unordered_set>
 #include <utility>
 
 namespace nilwebview {
 namespace {
 constexpr char world[] = "nilwebview-spelling";
 constexpr char channel[] = "nilwebviewSpelling";
-constexpr std::size_t max_word_bytes = 128;
+constexpr auto max_word_bytes = NILWV_SPELLING_WORD_MAX_BYTES;
 constexpr unsigned max_suggestions = 8;
+constexpr std::size_t max_pending_words = 16;
 constexpr char script[] = R"JS(
 (() => {
     const send = window.webkit.messageHandlers.nilwebviewSpelling;
@@ -158,6 +162,26 @@ std::optional<double> number_at(JSCValue *array, unsigned index) {
     const auto number = jsc_value_to_double(value.get());
     return std::isfinite(number) ? std::optional<double>(number) : std::nullopt;
 }
+
+bool valid_word(const std::string &word) {
+    if (word.empty() || word.size() > max_word_bytes || !g_utf8_validate(word.data(), word.size(), nullptr)) return false;
+    bool requires_letter = true;
+    for (const auto *character = word.c_str(); *character; character = g_utf8_next_char(character)) {
+        const auto value = g_utf8_get_char(character);
+        if (g_unichar_isalpha(value)) requires_letter = false;
+        else if (requires_letter) return false;
+        else if (value == '\'' || value == 0x2019) requires_letter = true;
+        else if (!g_unichar_ismark(value)) return false;
+    }
+    return !requires_letter;
+}
+
+std::string folded_word(const std::string &word) {
+    using String = std::unique_ptr<char, decltype(&g_free)>;
+    const String folded(g_utf8_casefold(word.data(), word.size()), g_free);
+    const String normalized(g_utf8_normalize(folded.get(), -1, G_NORMALIZE_NFC), g_free);
+    return normalized.get();
+}
 } // namespace
 
 struct SpellMenu::State : std::enable_shared_from_this<State> {
@@ -171,11 +195,16 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         std::weak_ptr<State> state;
         std::int64_t id;
         std::uint64_t serial;
-        std::string replacement;
+        std::string word;
+        bool learn;
     };
     WebKitWebView *view;
     std::string uri;
     Dictionary dictionary;
+    std::unordered_set<std::string> personal_words;
+    std::deque<std::string> learned_words;
+    bool words_loaded = false;
+    std::size_t word_entries = 0, word_bytes = 0;
     std::optional<Target> pending;
     std::uint64_t serial = 0, active = 0;
 
@@ -184,6 +213,14 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
     bool trusted_document() const noexcept {
         const auto *current = webkit_web_view_get_uri(view);
         return current && uri == current && !webkit_web_view_is_loading(view);
+    }
+
+    bool can_learn(const std::string &word) const noexcept {
+        if (!words_loaded || word_entries + learned_words.size() >= NILWV_SPELLING_WORDS_MAX_ENTRIES ||
+            learned_words.size() >= max_pending_words) return false;
+        std::size_t size = word_bytes + word.size() + 2;
+        for (const auto &queued : learned_words) size += queued.size() + 1;
+        return size <= NILWV_SPELLING_WORDS_MAX_BYTES;
     }
 
     void receive(JSCValue *message) {
@@ -198,7 +235,8 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         gsize size = 0;
         const auto *text = static_cast<const char *>(g_bytes_get_data(bytes.get(), &size));
         if (!size || size > max_word_bytes || !text || !g_utf8_validate(text, size, nullptr)) return;
-        pending = Target{static_cast<std::int64_t>(*id), *x, *y, Clock::now(), std::string(text, size)};
+        std::string spelling(text, size);
+        if (valid_word(spelling)) pending = Target{static_cast<std::int64_t>(*id), *x, *y, Clock::now(), std::move(spelling)};
     }
 
     void append_corrections(WebKitContextMenu *menu, WebKitHitTestResult *hit) {
@@ -216,39 +254,56 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         const auto zoom = webkit_web_view_get_zoom_level(view);
         if (!native || !gtk_widget_compute_point(GTK_WIDGET(native), widget, &position, &local) ||
             std::abs(local.x - target->x * zoom) > 2 || std::abs(local.y - target->y * zoom) > 2) return;
+        if (personal_words.count(folded_word(target->word))) return;
         const auto choices = dictionary.corrections(target->word);
         if (!choices) return;
         active = ++serial;
         webkit_context_menu_prepend(menu, webkit_context_menu_item_new_separator());
+        if (can_learn(target->word))
+            prepend_action(menu, "nilwebview-learn-spelling", "Add to dictionary", *target, target->word, true);
         if (choices->empty()) {
-            webkit_context_menu_prepend(menu, webkit_context_menu_item_new_from_stock_action(
-                WEBKIT_CONTEXT_MENU_ACTION_NO_GUESSES_FOUND));
+            const std::unique_ptr<GSimpleAction, decltype(&g_object_unref)> unavailable(
+                g_simple_action_new("nilwebview-no-spelling-suggestions", nullptr), g_object_unref);
+            g_simple_action_set_enabled(unavailable.get(), FALSE);
+            webkit_context_menu_prepend(menu, webkit_context_menu_item_new_from_gaction(
+                G_ACTION(unavailable.get()), "No spelling suggestions", nullptr));
             return;
         }
         unsigned index = 0;
         for (auto word = choices->rbegin(); word != choices->rend(); ++word) {
-            auto action = std::make_unique<Action>(Action{weak_from_this(), target->id, active, *word});
             const auto name = "nilwebview-correct-spelling-" + std::to_string(index++);
-            const std::unique_ptr<GSimpleAction, decltype(&g_object_unref)> native_action(
-                g_simple_action_new(name.c_str(), nullptr), g_object_unref);
-            g_signal_connect_data(native_action.get(), "activate",
-                G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer data) {
-                    const auto &action = *static_cast<Action *>(data);
-                    if (const auto state = action.state.lock()) {
-                        try { state->apply(action); } catch (...) { state->active = 0; }
-                    }
-                }), action.get(), +[](gpointer data, GClosure *) { delete static_cast<Action *>(data); }, GConnectFlags(0));
-            action.release();
-            webkit_context_menu_prepend(menu, webkit_context_menu_item_new_from_gaction(
-                G_ACTION(native_action.get()), word->c_str(), nullptr));
+            prepend_action(menu, name.c_str(), word->c_str(), *target, *word, false);
         }
+    }
+
+    void prepend_action(WebKitContextMenu *menu, const char *name, const char *label,
+                        const Target &target, const std::string &word, bool learn) {
+        auto action = std::make_unique<Action>(Action{weak_from_this(), target.id, active, word, learn});
+        const std::unique_ptr<GSimpleAction, decltype(&g_object_unref)> native_action(
+            g_simple_action_new(name, nullptr), g_object_unref);
+        g_signal_connect_data(native_action.get(), "activate",
+            G_CALLBACK(+[](GSimpleAction *, GVariant *, gpointer data) {
+                const auto &action = *static_cast<Action *>(data);
+                if (const auto state = action.state.lock()) {
+                    try { state->apply(action); } catch (...) { state->active = 0; }
+                }
+            }), action.get(), +[](gpointer data, GClosure *) { delete static_cast<Action *>(data); }, GConnectFlags(0));
+        action.release();
+        webkit_context_menu_prepend(menu, webkit_context_menu_item_new_from_gaction(G_ACTION(native_action.get()), label, nullptr));
     }
 
     void apply(const Action &action) {
         if (active != action.serial || !trusted_document() || !gtk_widget_get_mapped(GTK_WIDGET(view))) return;
         active = 0;
+        if (action.learn) {
+            const auto key = folded_word(action.word);
+            if (can_learn(action.word) && !personal_words.count(key) &&
+                std::none_of(learned_words.begin(), learned_words.end(), [&](const auto &word) { return folded_word(word) == key; }))
+                learned_words.push_back(action.word);
+            return;
+        }
         const auto call = "globalThis.nilwebviewApplySpelling?.(" + std::to_string(action.id) + "," +
-            json_string(action.replacement) + ");";
+            json_string(action.word) + ");";
         webkit_web_view_evaluate_javascript(view, call.c_str(), call.size(), world, nullptr, nullptr, nullptr, nullptr);
     }
 };
@@ -284,6 +339,31 @@ bool SpellMenu::install() {
             return FALSE;
         }), state_.get());
     return true;
+}
+
+bool SpellMenu::replace_words(const std::string &words) {
+    std::unordered_set<std::string> next;
+    std::size_t count = 0;
+    for (std::size_t start = 0; start < words.size();) {
+        const auto end = words.find('\n', start);
+        const auto word = words.substr(start, end == std::string::npos ? end : end - start);
+        if (++count > NILWV_SPELLING_WORDS_MAX_ENTRIES || !valid_word(word)) return false;
+        next.insert(folded_word(word));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    state_->personal_words = std::move(next);
+    state_->words_loaded = true;
+    state_->word_entries = count;
+    state_->word_bytes = words.size();
+    return true;
+}
+
+std::string SpellMenu::take_learned_word() {
+    if (state_->learned_words.empty()) return {};
+    auto word = std::move(state_->learned_words.front());
+    state_->learned_words.pop_front();
+    return word;
 }
 
 void SpellMenu::document_changed() noexcept {

@@ -11,6 +11,8 @@ public:
     SpellMenu(WebKitWebView *view, WebKitUserContentManager *manager, std::string uri);
     ~SpellMenu();
     bool install();
+    bool replace_words(const std::string &words);
+    std::string take_learned_word();
     void document_changed() noexcept;
 
 private:

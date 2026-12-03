@@ -2,6 +2,8 @@
 // GTK4 / WebKitGTK 6 only. Message provenance is deliberately unavailable.
 #include "provider_shared.hpp"
 #include "client_chrome_linux.hpp"
+#include "isolated_preview_linux.hpp"
+#include "nilwebview/preview_v1.h"
 #include "nilwebview/window_control_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
@@ -34,9 +36,11 @@ void cancel_download(WebKitNetworkSession *, WebKitDownload *download, gpointer)
 struct LinuxWindow final : nilwebview::Window {
     std::weak_ptr<LinuxContext> context;
     GtkWindow *shell = nullptr;
+    GtkOverlay *overlay = nullptr;
     WebKitWebView *view = nullptr;
     WebKitUserContentManager *manager = nullptr;
     std::unique_ptr<ClientChrome> client_chrome;
+    std::unique_ptr<IsolatedPreview> preview;
     GtkFileChooserNative *chooser_dialog = nullptr;
     GCancellable *script_cancel = nullptr;
     GCancellable *fragment_cancel = nullptr;
@@ -82,6 +86,7 @@ struct LinuxWindow final : nilwebview::Window {
     void shutdown() noexcept {
         cancel_native();
         client_chrome.reset();
+        preview.reset();
         if (manager) {
             webkit_user_content_manager_unregister_script_message_handler(manager, "nilwebview", nullptr);
             webkit_user_content_manager_remove_all_scripts(manager);
@@ -513,7 +518,9 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
                                                        "user-content-manager", window->manager, nullptr));
             if (!window->view) throw std::runtime_error("WebKit view creation failed");
             g_object_ref_sink(window->view);
-            gtk_window_set_child(window->shell, GTK_WIDGET(window->view));
+            window->overlay = GTK_OVERLAY(gtk_overlay_new());
+            gtk_overlay_set_child(window->overlay, GTK_WIDGET(window->view));
+            gtk_window_set_child(window->shell, GTK_WIDGET(window->overlay));
             connect_signal(window->shell, "close-request", G_CALLBACK(close_requested), window);
             connect_signal(window->view, "close", G_CALLBACK(script_close), window);
             connect_signal(window->view, "script-dialog", G_CALLBACK(script_dialog), window);
@@ -994,6 +1001,42 @@ nilwebview_provider_v1_window_bounds(nilwv_context_v1 *context, std::int64_t id,
         }
 #endif
         state.fail(out, NILWV_E_UNAVAILABLE, "Native screen coordinates are available on X11");
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_preview(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
+                              nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        std::string argument;
+        if (!window || !state.read_text(input, argument, out)) return;
+        if (argument.size() > 4096 || (command > NILWV_PREVIEW_BOUNDS && !argument.empty())) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid preview command argument");
+            return;
+        }
+        if (!window->preview) window->preview = std::make_unique<IsolatedPreview>(window->overlay);
+        auto &preview = *window->preview;
+        switch (command) {
+        case NILWV_PREVIEW_OPEN: {
+            std::string failure;
+            if (!preview.open(argument, webkit_web_view_get_uri(window->view), failure)) {
+                state.fail(out, NILWV_E_ARGUMENT, failure);
+                return;
+            }
+            break;
+        }
+        case NILWV_PREVIEW_BOUNDS:
+            if (!preview.layout(argument)) { state.fail(out, NILWV_E_ARGUMENT, "Invalid preview rectangle"); return; }
+            break;
+        case NILWV_PREVIEW_BACK: preview.back(); break;
+        case NILWV_PREVIEW_FORWARD: preview.forward(); break;
+        case NILWV_PREVIEW_RELOAD: preview.reload(); break;
+        case NILWV_PREVIEW_CLOSE: preview.close(); break;
+        case NILWV_PREVIEW_STATE: state.text(out, preview.state()); return;
+        default: state.fail(out, NILWV_E_ARGUMENT, "Unknown isolated preview command"); return;
+        }
+        state.text(out, "");
     });
 }
 

@@ -75,6 +75,23 @@ execution context and lifetime. Do not fabricate them or persist them across
 executions. `Operation.window` identifies its associated window. `PendingEvent`
 is an alias for `Option of Event`.
 
+## Isolated loopback preview
+
+Import `nilwebview.preview` for an isolated browser within an owned WebView
+window. `open-preview` accepts an HTTP `127.0.0.1` address with an explicit
+port. The port must differ from the owner's address. A fresh browser context,
+ephemeral network session, and empty user-content manager keep the isolated
+page's resources apart from the owner. Its proxy permits direct connections
+only to the selected loopback endpoint. Popups, downloads, authentication
+prompts, and permission requests are denied.
+
+`layout-preview` takes JSON `[x,y,width,height]` in logical coordinates and
+clips the visible child to its owner. Empty text hides the child. Use
+`preview-back`, `preview-forward`, `reload-preview`, and `close-preview`
+for its lifecycle. `preview-state` reports URL, title, loading, history
+availability, and any load error as JSON. Opening a different local port starts
+a fresh isolated session.
+
 ## Window and operation lifecycle
 
 Creation success means that a pending handle exists. It is followed by exactly

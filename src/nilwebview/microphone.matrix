@@ -1,0 +1,23 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+note intrinsic "webview.v1.microphone"
+wv-microphone receives surface as number, command as number, document as text returns Result of number, text
+
+!!! Arm only a host-controlled, shown document whose frame policy blocks children.
+!!! A view may record once. The engine authenticates no requesting frame on Linux.
+public arm-microphone receives surface as Window, document as text returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 1, document
+end paragraph
+
+public revoke-microphone receives surface as Window returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 0, ""
+end paragraph
+
+!!! 0 idle, 1 armed, 2 granted, 3 ended. Granted describes the lease, not audio levels.
+public microphone-state receives surface as Window returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 2, ""
+end paragraph

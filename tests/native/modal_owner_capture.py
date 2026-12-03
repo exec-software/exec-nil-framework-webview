@@ -104,11 +104,14 @@ def verify(args, root, action, marked):
             until(lambda: MockAudioPage.calls.count("/pcm") >= 4, "explicit click started native mock PCM")
             assert MockAudioPage.calls.count("/granted") == 1 and "/denied" not in MockAudioPage.calls
 
-            if action == "wm-minimize":
-                subprocess.run(["xdotool", "windowminimize", owner], timeout=4, check=True)
+            if action == "wm-revoked":
+                command.write_text("revoke")
+                until(lambda: "fixture child revoked first" in state(), "the retained child revoked before the owner state")
             command.write_text("change")
+            if action.startswith("wm-"):
+                subprocess.run(["xdotool", "windowminimize", owner], timeout=4, check=True)
             until(lambda: "fixture unrelated and default modals retained" in state(), "checked retained sibling and witness")
-            ending = marked and action != "wm-minimize"
+            ending = marked and action != "wm-revoked"
             destroy = f"fixture destroy {prefix}Recorder"
             setter = f"fixture setter {prefix}Recorder"
             finalize = f"fixture finalize {prefix}Recorder"
@@ -116,9 +119,14 @@ def verify(args, root, action, marked):
                 assert "fixture close event delivered" in state()
                 trace = state()
                 owner_action = f"fixture {action} {prefix}Parent"
+                if action == "wm-minimize":
+                    owner_action = f"fixture state minimized {prefix}Parent"
                 assert finalize in trace and destroy in trace and owner_action in trace, trace
-                assert trace.index(destroy) < trace.index(owner_action), trace
-                assert trace.index(finalize) < trace.index(owner_action), trace
+                if action == "wm-minimize":
+                    assert trace.index(owner_action) < trace.index(destroy), trace
+                else:
+                    assert trace.index(destroy) < trace.index(owner_action), trace
+                    assert trace.index(finalize) < trace.index(owner_action), trace
                 assert setter not in trace, trace
             else:
                 if action != "hide":
@@ -128,6 +136,12 @@ def verify(args, root, action, marked):
                 assert "fixture close event delivered" not in trace
             if ending or action != "hide":
                 until(lambda: monotonic() - MockAudioPage.last_pcm > .35, "capture stopped after the visibility action", timeout=3)
+            if action.startswith("wm-"):
+                trace = state()
+                assert f"fixture state minimized {prefix}Parent" in trace
+                assert f"fixture minimize {prefix}Parent" not in trace
+                if action == "wm-revoked":
+                    assert trace.count(setter) == 1 and trace.index(setter) < trace.index(f"fixture state minimized {prefix}Parent")
             command.write_text("finish")
             assert process.wait(timeout=8) == 0, log.read_text()
             trace = log.read_text()
@@ -157,7 +171,8 @@ def main():
         try:
             until(lambda: "window id" in native("xprop", "-root", "_NET_SUPPORTING_WM_CHECK"), "private window manager")
             for marked in ((False,) if args.baseline else (False, True)):
-                for action in ("hide", "minimize", "wm-minimize"):
+                actions = ("hide", "minimize", "wm-minimize", "wm-revoked") if marked else ("hide", "minimize", "wm-minimize")
+                for action in actions:
                     with TemporaryDirectory(prefix="nil-modal-owner-") as directory:
                         verify(args, Path(directory), action, marked)
         finally:

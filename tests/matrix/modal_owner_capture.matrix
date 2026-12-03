@@ -66,7 +66,7 @@ main returns number begin paragraph
     value action is nil.std.system::arg with 2
     value command is nil.std.system::arg with 3
     value marked is (nil.std.system::arg with 4) equals "marked"
-    value ending is marked and action does not equal "wm-minimize"
+    value ending is marked and action does not equal "wm-revoked"
     value configured is require-ok of Capabilities, text with (configure with provider), "configure mock provider"
     value owner is make-window with "Parent"
     value witness is make-window with "Witness"
@@ -98,13 +98,18 @@ main returns number begin paragraph
     end repeat
     expect armed
     say "fixture armed"
+    when action equals "wm-revoked" then
+        evaluate wait-for-file with recorder, command, "revoke"
+        expect (require-ok of number, text with (revoke-microphone with recorder), "child revokes before owner state") equals 3
+        say "fixture child revoked first"
+    end when
     evaluate wait-for-file with recorder, command, "change"
     say "fixture change visibility"
     when action equals "hide" then expect require-ok of boolean, text with (hide-window with owner), "hide parent" end when
     when action equals "minimize" then expect require-ok of boolean, text with (minimize-window with owner), "minimize parent" end when
     when ending then
-        expect (microphone-state with recorder).is-error with nothing
         value closing is event-of with recorder, "close"
+        expect (microphone-state with recorder).is-error with nothing
         expect (show-window with recorder).is-error with nothing
         say "fixture close event delivered"
         expect require-ok of boolean, text with (close-window with recorder), "release disposed recorder handle"

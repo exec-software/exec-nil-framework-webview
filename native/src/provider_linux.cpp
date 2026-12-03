@@ -106,6 +106,7 @@ struct LinuxWindow final : nilwebview::Window {
     bool fragment_dispatch_complete = false;
     bool stopped = false;
     bool close_on_owner_hide = false;
+    bool watch_modal_children = false;
     std::string requested_uri;
     std::string microphone_uri;
     Clock::time_point microphone_deadline;
@@ -220,12 +221,13 @@ struct LinuxContext final : Context {
         }
         throw std::runtime_error("WebKit window inventory exhausted");
     }
-    void close_modal_children(const std::shared_ptr<LinuxWindow> &owner) {
+    void close_modal_children(const std::shared_ptr<LinuxWindow> &owner, bool before_capture_revoke = false) {
         for (const auto &entry : native_windows) {
             const auto child = entry.lock();
             if (!child || !live(child) || child->failed || !child->close_on_owner_hide || !child->shell ||
                 gtk_window_get_transient_for(child->shell) != owner->shell) continue;
-            close_modal_children(child);
+            if (before_capture_revoke && (!child->has_microphone_lease() || !child->microphone_document_visible())) continue;
+            close_modal_children(child, before_capture_revoke);
             close_requested(child);
             // The caller can poll the close request and release the logical handle.
             // Native operations and callbacks must see a terminal view immediately.
@@ -312,6 +314,42 @@ void connect_signal(gpointer object, const char *name, GCallback function,
                                          static_cast<GConnectFlags>(0));
     if (!id) throw std::runtime_error("WebKit signal connection failed");
     state.release();
+}
+
+void modal_owner_state_changed(GdkToplevel *surface, GParamSpec *, gpointer data) noexcept {
+    callback(data, [&](LinuxContext &state, const auto &owner) {
+        if (owner->shell && gtk_native_get_surface(GTK_NATIVE(owner->shell)) == GDK_SURFACE(surface) &&
+            (gdk_toplevel_get_state(surface) & GDK_TOPLEVEL_STATE_MINIMIZED)) {
+            // GTK and the window manager can report the child first. Never replace
+            // that child's immediate revocation with a later native destruction.
+            state.close_modal_children(owner, true);
+        }
+    });
+}
+
+void observe_modal_owner_surface(const std::shared_ptr<LinuxWindow> &owner) {
+    auto *surface = gtk_native_get_surface(GTK_NATIVE(owner->shell));
+    if (!GDK_IS_TOPLEVEL(surface) || g_object_get_data(G_OBJECT(surface), "nilwv-modal-owner-observer")) return;
+    connect_signal(surface, "notify::state", G_CALLBACK(modal_owner_state_changed), owner);
+    g_object_set_data(G_OBJECT(surface), "nilwv-modal-owner-observer", GINT_TO_POINTER(1));
+}
+
+void modal_owner_mapped(GtkWidget *, gpointer data) noexcept {
+    callback(data, [](LinuxContext &, const auto &owner) { observe_modal_owner_surface(owner); });
+}
+
+bool observe_modal_owner(LinuxContext &state, GtkWindow *shell) {
+    for (const auto &entry : state.native_windows) {
+        const auto owner = entry.lock();
+        if (!owner || owner->shell != shell || owner->failed || !state.live(owner)) continue;
+        if (!owner->watch_modal_children) {
+            connect_signal(shell, "map", G_CALLBACK(modal_owner_mapped), owner);
+            owner->watch_modal_children = true;
+        }
+        observe_modal_owner_surface(owner);
+        return true;
+    }
+    return false;
 }
 
 // GtkFileChooserNative preserves the provider's GTK 4.0 compatibility.
@@ -1256,7 +1294,7 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         case NILWV_WINDOW_ALLOW_RESIZE: gtk_window_set_resizable(shell, TRUE); break;
         case NILWV_WINDOW_MODAL_CLOSE_ON_OWNER_HIDE:
             if (gtk_widget_get_visible(GTK_WIDGET(shell)) || !gtk_window_get_modal(shell) ||
-                !gtk_window_get_transient_for(shell)) {
+                !gtk_window_get_transient_for(shell) || !observe_modal_owner(state, gtk_window_get_transient_for(shell))) {
                 state.fail(out, NILWV_E_ARGUMENT, "Configure a modal child before opting into owner-hide closure");
                 return;
             }

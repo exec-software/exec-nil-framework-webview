@@ -24,12 +24,31 @@ static void unmapped(GtkWidget *window, gpointer data)
     if (title) fprintf(stderr, "fixture unmap %s\n", title);
 }
 
+static void state_changed(GdkToplevel *surface, GParamSpec *property, GtkWindow *window)
+{
+    (void)property;
+    const char *title = fixture_title(window);
+    if (title && (gdk_toplevel_get_state(surface) & GDK_TOPLEVEL_STATE_MINIMIZED))
+        fprintf(stderr, "fixture state minimized %s\n", title);
+}
+
+static void mapped(GtkWidget *widget, gpointer data)
+{
+    (void)data;
+    GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(widget));
+    if (GDK_IS_TOPLEVEL(surface) && !g_object_get_data(G_OBJECT(surface), "nil-fixture-toplevel")) {
+        g_object_set_data(G_OBJECT(surface), "nil-fixture-toplevel", GINT_TO_POINTER(1));
+        g_signal_connect_object(surface, "notify::state", G_CALLBACK(state_changed), widget, 0);
+    }
+}
+
 void gtk_window_set_title(GtkWindow *window, const char *title)
 {
     typedef void (*original)(GtkWindow *, const char *);
     ((original)dlsym(RTLD_NEXT, "gtk_window_set_title"))(window, title);
     if (fixture_title(window) && !g_object_get_data(G_OBJECT(window), "nil-fixture-unmap")) {
         g_signal_connect(window, "unmap", G_CALLBACK(unmapped), NULL);
+        g_signal_connect(window, "map", G_CALLBACK(mapped), NULL);
         g_object_set_data(G_OBJECT(window), "nil-fixture-unmap", GINT_TO_POINTER(1));
     }
 }

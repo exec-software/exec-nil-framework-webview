@@ -57,7 +57,9 @@ enum nilwv_window_control_command_v1 {
  * the child view before requesting the window-manager change and queues
  * CloseRequested for the caller to release the child handle. The native view
  * is already gone at that point. Reconfiguring the modal clears the policy.
- * Window-manager initiated visibility changes retain existing behavior. */
+ * If the provider observes a manager-initiated minimize before the child
+ * capture becomes hidden or is revoked, it may dispose the marked capture
+ * view then. Otherwise the existing immediate revocation still applies. */
 typedef void (NILWV_CALL *nilwv_window_control_v1_fn)(
     nilwv_context_v1 *, int64_t, int64_t, nilwv_result_v1 *);
 

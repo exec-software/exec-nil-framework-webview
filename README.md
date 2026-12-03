@@ -101,6 +101,13 @@ The provider output is normally `build/native/libnilwebview.so` on Linux,
 Resolve the actual output to an absolute path; loading code from an arbitrary
 download or untrusted writable directory is not a supported trust boundary.
 
+The Linux build also produces `build/native/nilwebview-open-text`. An application
+can run it from a verified working directory with that directory’s absolute
+path, a single local filename, `text/plain` or `text/markdown`, and the
+SHA-256 digest of the approved bytes. It checks the file and passes the original
+path to the installed handler for the requested text type. Applications should
+authorize the file before launching the helper.
+
 ## Limits and lifecycle
 
 Text is valid UTF-8 without embedded NUL, with a 1 MiB limit per field. JSON can

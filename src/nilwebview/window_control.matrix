@@ -44,6 +44,10 @@ public minimize-window receives surface as Window returns Result of boolean, tex
     give window-control-accepted with surface, 1
 end paragraph
 
+public hide-window receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 10
+end paragraph
+
 public set-window-maximized receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
     give window-control-accepted with surface, (when enabled give 2 otherwise give 3 end when)
 end paragraph

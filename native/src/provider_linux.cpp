@@ -2,8 +2,10 @@
 // GTK4 / WebKitGTK 6 only. Message provenance is deliberately unavailable.
 #include "provider_shared.hpp"
 #include "client_chrome_linux.hpp"
+#include "desktop_tray_linux.hpp"
 #include "isolated_preview_linux.hpp"
 #include "nilwebview/preview_v1.h"
+#include "nilwebview/tray_v1.h"
 #include "nilwebview/window_control_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
@@ -103,12 +105,15 @@ struct LinuxWindow final : nilwebview::Window {
 struct LinuxContext final : Context {
     WebKitNetworkSession *network = nullptr;
     std::array<std::weak_ptr<LinuxWindow>, NILWV_MAX_WINDOWS> native_windows;
+    std::shared_ptr<DesktopTray> tray;
+    std::int64_t tray_window = 0;
 
     LinuxContext() : network(webkit_network_session_new_ephemeral()) {
         if (!network) throw std::runtime_error("WebKit ephemeral session creation failed");
         g_signal_connect(network, "download-started", G_CALLBACK(cancel_download), nullptr);
     }
     ~LinuxContext() override {
+        tray.reset();
         if (network) g_object_unref(network);
     }
     void remember(const std::shared_ptr<LinuxWindow> &window) {
@@ -542,7 +547,14 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
 
 void NILWV_CALL show(nilwv_context_v1 *context, std::int64_t id, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        if (auto window = get_window(state, id, out)) { gtk_window_present(window->shell); success(out); }
+        if (auto window = get_window(state, id, out)) {
+            if (state.tray_window == id && state.tray) {
+                const auto token = state.tray->take_activation_token();
+                if (!token.empty()) gtk_window_set_startup_id(window->shell, token.c_str());
+            }
+            gtk_window_present(window->shell);
+            success(out);
+        }
     });
 }
 
@@ -709,7 +721,13 @@ void NILWV_CALL release_event(nilwv_context_v1 *context, std::int64_t id, nilwv_
 
 void NILWV_CALL close(nilwv_context_v1 *context, std::int64_t id, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        if (auto window = state.close(id, out)) std::static_pointer_cast<LinuxWindow>(window)->shutdown();
+        if (auto window = state.close(id, out)) {
+            if (state.tray_window == id) {
+                state.tray.reset();
+                state.tray_window = 0;
+            }
+            std::static_pointer_cast<LinuxWindow>(window)->shutdown();
+        }
     }, true);
 }
 
@@ -915,6 +933,7 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         case NILWV_WINDOW_UNFULLSCREEN: gtk_window_unfullscreen(shell); break;
         case NILWV_WINDOW_DECORATE: gtk_window_set_decorated(shell, TRUE); break;
         case NILWV_WINDOW_UNDECORATE: gtk_window_set_decorated(shell, FALSE); break;
+        case NILWV_WINDOW_HIDE: gtk_widget_set_visible(GTK_WIDGET(shell), FALSE); break;
         case NILWV_WINDOW_KEEP_ABOVE:
         case NILWV_WINDOW_CLEAR_ABOVE:
             request_keep_above(state, shell, command == NILWV_WINDOW_KEEP_ABOVE, out);
@@ -922,6 +941,44 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         default: state.fail(out, NILWV_E_ARGUMENT, "Invalid WebView window control command"); return;
         }
         success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_tray(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
+                            nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        if (!get_window(state, id, out)) return;
+        std::string config;
+        if (!state.read_text(input, config, out)) return;
+        if (config.size() > NILWV_TRAY_MAX_CONFIG_BYTES ||
+            (command == NILWV_TRAY_CREATE ? config.empty() : !config.empty())) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid desktop tray configuration");
+            return;
+        }
+        if (command == NILWV_TRAY_CREATE) {
+            if (state.tray) { state.fail(out, NILWV_E_BUSY, "A desktop tray already exists"); return; }
+            std::string error;
+            state.tray = create_desktop_tray(config, error);
+            if (!state.tray) { state.fail(out, NILWV_E_UNAVAILABLE, error); return; }
+            state.tray_window = id;
+            success(out);
+            return;
+        }
+        if (state.tray_window != id || !state.tray) {
+            state.fail(out, NILWV_E_NOT_READY, "Window has no desktop tray");
+            return;
+        }
+        switch (command) {
+        case NILWV_TRAY_AVAILABLE: success(out, state.tray->available() ? 1 : 0); return;
+        case NILWV_TRAY_TAKE_ACTION: success(out, state.tray->take_action()); return;
+        case NILWV_TRAY_DESTROY:
+            state.tray.reset();
+            state.tray_window = 0;
+            success(out);
+            return;
+        default: state.fail(out, NILWV_E_ARGUMENT, "Unknown desktop tray command"); return;
+        }
     });
 }
 

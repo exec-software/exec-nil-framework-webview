@@ -125,14 +125,17 @@ struct LinuxWindow final : nilwebview::Window {
                !(gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED) &&
                uri && microphone_uri == uri;
     }
+    void invalidate_microphone_lease() noexcept {
+        microphone_uri.clear();
+        microphone_state = NILWV_MICROPHONE_ENDED;
+    }
     void revoke_microphone() noexcept {
         if (has_microphone_lease() && view) {
             if (webkit_web_view_get_microphone_capture_state(view) != WEBKIT_MEDIA_CAPTURE_STATE_NONE)
                 webkit_web_view_set_microphone_capture_state(view, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
             webkit_settings_set_enable_media_stream(webkit_web_view_get_settings(view), FALSE);
         }
-        microphone_uri.clear();
-        microphone_state = NILWV_MICROPHONE_ENDED;
+        invalidate_microphone_lease();
     }
     void check_microphone() noexcept {
         if (has_microphone_lease() && (Clock::now() >= microphone_deadline || !microphone_document_visible()))
@@ -169,6 +172,9 @@ struct LinuxWindow final : nilwebview::Window {
         if (view) webkit_web_view_stop_loading(view);
     }
     void shutdown() noexcept {
+        // Disposing the view stops its page's capture. Requesting a separate
+        // asynchronous stop here queues a notification for the destroyed view.
+        invalidate_microphone_lease();
         cancel_native();
         g_clear_object(&transparent_style);
         client_chrome.reset();

@@ -10,6 +10,7 @@
 #define NILWV_WINDOW_CONTROL_V1_SYMBOL "nilwebview_provider_v1_window_control"
 #define NILWV_CONFIGURE_MODAL_V1_SYMBOL "nilwebview_provider_v1_configure_modal"
 #define NILWV_CONFIGURE_CHROME_V1_SYMBOL "nilwebview_provider_v1_configure_chrome"
+#define NILWV_WINDOW_BOUNDS_V1_SYMBOL "nilwebview_provider_v1_window_bounds"
 
 enum nilwv_window_control_command_v1 {
     NILWV_WINDOW_QUERY_STATE = 0,
@@ -51,5 +52,12 @@ typedef void (NILWV_CALL *nilwv_configure_modal_v1_fn)(
  * the first presentation. The provider retains authority over native input. */
 typedef void (NILWV_CALL *nilwv_configure_chrome_v1_fn)(
     nilwv_context_v1 *, int64_t, nilwv_text_v1, nilwv_result_v1 *);
+
+/* A rectangle uses logical screen coordinates and client dimensions. All
+ * four inputs zero request the current bounds as a JSON object. Other calls
+ * request a rectangle through the native window manager and return empty text
+ * on acceptance. Poll and query again to observe the applied rectangle. */
+typedef void (NILWV_CALL *nilwv_window_bounds_v1_fn)(
+    nilwv_context_v1 *, int64_t, int64_t, int64_t, int64_t, int64_t, nilwv_result_v1 *);
 
 #endif

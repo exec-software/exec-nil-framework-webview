@@ -79,3 +79,19 @@ public configure-client-chrome receives surface as Window, address as text retur
         when Result.Error holding failure then give nil.std.core::Result.Error holding failure
     end consider
 end paragraph
+
+@intrinsic("webview.v1.window_bounds")
+wv-window-bounds receives handle as number, x as number, y as number, width as number, height as number returns Result of text, text
+
+!!! Read native screen coordinates and client size as JSON.
+public window-bounds receives surface as Window returns Result of text, text begin paragraph
+    give wv-window-bounds with surface.handle, 0, 0, 0, 0
+end paragraph
+
+!!! Request a screen rectangle for a shown window. Observe it after polling.
+public position-window receives surface as Window, x as number, y as number, width as number, height as number returns Result of boolean, text begin paragraph
+    consider wv-window-bounds with surface.handle, x, y, width, height
+        when Result.Ok holding status then give nil.std.core::Result.Ok holding yes
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

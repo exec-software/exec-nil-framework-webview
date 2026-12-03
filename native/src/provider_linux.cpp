@@ -806,6 +806,84 @@ void request_keep_above(LinuxContext &state, GtkWindow *shell, bool enabled, nil
 #endif
     state.fail(out, NILWV_E_UNAVAILABLE, "Always-on-top requires an X11 window manager with EWMH support");
 }
+
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+GdkRectangle work_area(GdkSurface *surface, int x, int y) noexcept {
+    auto *display = gdk_surface_get_display(surface);
+    auto *monitors = gdk_display_get_monitors(display);
+    // Prefer the monitor where the saved panel starts. If it is gone, use
+    // the monitor chosen by the window manager when the panel was presented.
+    for (guint index = 0; index < g_list_model_get_n_items(monitors); ++index) {
+        const std::unique_ptr<GdkMonitor, decltype(&g_object_unref)> monitor(
+            GDK_MONITOR(g_list_model_get_item(monitors, index)), g_object_unref);
+        GdkRectangle monitor_rect{};
+        gdk_monitor_get_geometry(monitor.get(), &monitor_rect);
+        if (x < monitor_rect.x || y < monitor_rect.y || x >= monitor_rect.x + monitor_rect.width ||
+            y >= monitor_rect.y + monitor_rect.height) continue;
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gdk_x11_monitor_get_workarea(monitor.get(), &monitor_rect);
+        G_GNUC_END_IGNORE_DEPRECATIONS
+        return monitor_rect;
+    }
+    GdkRectangle fallback{};
+    if (auto *monitor = gdk_display_get_monitor_at_surface(display, surface)) {
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gdk_x11_monitor_get_workarea(monitor, &fallback);
+        G_GNUC_END_IGNORE_DEPRECATIONS
+    }
+    return fallback;
+}
+
+void x11_window_bounds(LinuxContext &state, GdkSurface *surface, GdkRectangle requested, bool query, nilwv_result_v1 *out) {
+    auto *gdk = gdk_surface_get_display(surface);
+    auto *screen = gdk_x11_display_get_screen(gdk);
+    auto *display = gdk_x11_display_get_xdisplay(gdk);
+    const auto root = RootWindowOfScreen(gdk_x11_screen_get_xscreen(screen));
+    const auto xid = gdk_x11_surface_get_xid(surface);
+    const int scale = gdk_surface_get_scale_factor(surface);
+    if (query) {
+        int x = 0, y = 0;
+        ::Window child{};
+        gdk_x11_display_error_trap_push(gdk);
+        const auto translated = XTranslateCoordinates(display, xid, root, 0, 0, &x, &y, &child);
+        const auto error = gdk_x11_display_error_trap_pop(gdk);
+        if (error || !translated) { state.fail(out, NILWV_E_NATIVE, "Could not read the X11 window position"); return; }
+        state.text(out, "{\"x\":" + std::to_string(x / scale) + ",\"y\":" + std::to_string(y / scale) +
+            ",\"width\":" + std::to_string(gdk_surface_get_width(surface)) +
+            ",\"height\":" + std::to_string(gdk_surface_get_height(surface)) + "}");
+        return;
+    }
+    if (!gdk_x11_screen_supports_net_wm_hint(screen, "_NET_MOVERESIZE_WINDOW")) {
+        state.fail(out, NILWV_E_UNAVAILABLE, "The X11 window manager does not accept saved window rectangles");
+        return;
+    }
+    const auto area = work_area(surface, requested.x, requested.y);
+    if (area.width < 1 || area.height < 1) {
+        state.fail(out, NILWV_E_UNAVAILABLE, "No monitor is available for the saved window");
+        return;
+    }
+    requested.width = std::min(requested.width, area.width);
+    requested.height = std::min(requested.height, area.height);
+    requested.x = std::clamp(requested.x, area.x, area.x + area.width - requested.width);
+    requested.y = std::clamp(requested.y, area.y, area.y + area.height - requested.height);
+    gdk_x11_display_error_trap_push(gdk);
+    XEvent event{};
+    event.xclient.type = ClientMessage;
+    event.xclient.window = xid;
+    event.xclient.message_type = XInternAtom(display, "_NET_MOVERESIZE_WINDOW", False);
+    event.xclient.format = 32;
+    // Static gravity uses the same client origin as XTranslateCoordinates.
+    event.xclient.data.l[0] = StaticGravity | (0xf << 8) | (1 << 12);
+    event.xclient.data.l[1] = requested.x * scale;
+    event.xclient.data.l[2] = requested.y * scale;
+    event.xclient.data.l[3] = requested.width * scale;
+    event.xclient.data.l[4] = requested.height * scale;
+    const auto queued = XSendEvent(display, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event);
+    const auto error = gdk_x11_display_error_trap_pop(gdk);
+    if (queued && !error) state.text(out, "");
+    else state.fail(out, NILWV_E_NATIVE, "The saved window rectangle could not be sent");
+}
+#endif
 } // namespace
 
 extern "C" NILWV_EXPORT const nilwv_api_v1 *NILWV_CALL
@@ -888,6 +966,34 @@ nilwebview_provider_v1_configure_chrome(nilwv_context_v1 *context, std::int64_t 
         }
         window->client_chrome = std::move(chrome);
         success(out);
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_window_bounds(nilwv_context_v1 *context, std::int64_t id, std::int64_t x, std::int64_t y,
+                                   std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        const bool query = !x && !y && !width && !height;
+        if (!query && (x < -100000 || x > 100000 || y < -100000 || y > 100000 ||
+                       width < 1 || width > 16384 || height < 1 || height > 16384)) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid WebView rectangle");
+            return;
+        }
+        if (!gtk_widget_get_mapped(GTK_WIDGET(window->shell))) {
+            state.fail(out, NILWV_E_NOT_READY, "Show the WebView before using window bounds");
+            return;
+        }
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+        auto *surface = gtk_native_get_surface(GTK_NATIVE(window->shell));
+        if (GDK_IS_X11_SURFACE(surface)) {
+            x11_window_bounds(state, surface, {static_cast<int>(x), static_cast<int>(y),
+                static_cast<int>(width), static_cast<int>(height)}, query, out);
+            return;
+        }
+#endif
+        state.fail(out, NILWV_E_UNAVAILABLE, "Native screen coordinates are available on X11");
     });
 }
 

@@ -827,6 +827,31 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
     });
 }
 
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_configure_modal(nilwv_context_v1 *context, std::int64_t child_id,
+                                     std::int64_t parent_id, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto child = get_window(state, child_id, out);
+        if (!child) return;
+        auto parent = get_window(state, parent_id, out);
+        if (!parent) return;
+        if (gtk_widget_get_visible(GTK_WIDGET(child->shell))) {
+            state.fail(out, NILWV_E_ARGUMENT, "Configure a modal WebView before showing it");
+            return;
+        }
+        for (auto *ancestor = parent->shell; ancestor; ancestor = gtk_window_get_transient_for(ancestor)) {
+            if (ancestor == child->shell) {
+                state.fail(out, NILWV_E_ARGUMENT, "A modal WebView cannot be its own ancestor");
+                return;
+            }
+        }
+        gtk_window_set_transient_for(child->shell, parent->shell);
+        gtk_window_set_modal(child->shell, TRUE);
+        gtk_window_set_resizable(child->shell, FALSE);
+        success(out);
+    });
+}
+
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS
 extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_select_folder(nilwv_context_v1 *context, std::int64_t id,

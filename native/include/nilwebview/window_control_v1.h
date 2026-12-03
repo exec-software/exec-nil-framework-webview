@@ -8,6 +8,7 @@
 #endif
 
 #define NILWV_WINDOW_CONTROL_V1_SYMBOL "nilwebview_provider_v1_window_control"
+#define NILWV_CONFIGURE_MODAL_V1_SYMBOL "nilwebview_provider_v1_configure_modal"
 
 enum nilwv_window_control_command_v1 {
     NILWV_WINDOW_QUERY_STATE = 0,
@@ -37,6 +38,12 @@ enum nilwv_window_control_command_v1 {
  * unavailable control without taking down its context. No event is emitted
  * specifically for these calls. Normal handle/thread/ready rules apply. */
 typedef void (NILWV_CALL *nilwv_window_control_v1_fn)(
+    nilwv_context_v1 *, int64_t, int64_t, nilwv_result_v1 *);
+
+/* Accepts a child and its native parent before the child is presented. The
+ * provider adopts the child as a fixed-size modal transient. The caller
+ * continues to own both handles and closes them explicitly. */
+typedef void (NILWV_CALL *nilwv_configure_modal_v1_fn)(
     nilwv_context_v1 *, int64_t, int64_t, nilwv_result_v1 *);
 
 #endif

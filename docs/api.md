@@ -33,6 +33,7 @@ They use the same opaque window handle and UI thread as the base API.
 | `set-window-fullscreen(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request entry to or exit from fullscreen. |
 | `set-window-always-on-top(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request keep-above on a shown window with a compatible window manager. |
 | `set-window-decorated(surface: Window, enabled: boolean)` | `Result of boolean, text` | Set the native decoration preference. Apply before showing the window for custom browser chrome. |
+| `configure-modal-window(child: Window, parent: Window)` | `Result of boolean, text` | Set a fixed-size modal child with a native transient parent. Wait for both windows to become ready and configure the child before showing it. |
 
 `WindowStatus` has boolean fields `minimized`, `maximized`, `fullscreen`,
 `always-on-top`, `always-on-top-supported`, and `decorated`. The decoration
@@ -41,6 +42,9 @@ means the provider accepted it. Continue polling events and query state again
 to see the compositor's decision. The GTK provider reports always-on-top
 support on X11 when the window manager advertises the EWMH above hint. An
 unsupported provider or desktop reports an error for the unavailable request.
+The parent and child must belong to the same execution context and use distinct
+handles. The application owns both windows and should close the child when it
+closes the parent.
 
 `Window.handle` and `Operation.id` are opaque numbers, checked against the
 execution context and lifetime. Do not fabricate them or persist them across

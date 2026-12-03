@@ -16,6 +16,9 @@ end record
 note intrinsic "webview.v1.window_control"
 wv-window-control receives surface as number, command as number returns Result of number, text
 
+note intrinsic "webview.v1.configure_modal"
+wv-configure-modal receives child as number, parent as number returns Result of number, text
+
 !!! Reports observed state. Keep polling events after requesting a change.
 public window-state receives surface as Window returns Result of WindowStatus, text begin paragraph
     consider wv-window-control with surface.handle, 0
@@ -57,4 +60,12 @@ end paragraph
 !!! Apply before showing the window when an application draws its own frame.
 public set-window-decorated receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
     give window-control-accepted with surface, (when enabled give 8 otherwise give 9 end when)
+end paragraph
+
+!!! Bind a fixed-size modal child to its parent before showing it.
+public configure-modal-window receives child as Window, parent as Window returns Result of boolean, text begin paragraph
+    consider wv-configure-modal with child.handle, parent.handle
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding status then give Result.Ok holding (status equals 1)
+    end consider
 end paragraph

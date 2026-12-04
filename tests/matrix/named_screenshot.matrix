@@ -69,6 +69,7 @@ main returns number begin paragraph
     value document is require-ok of `Value`, text with (from-json with envelope), "parse exact selection"
     value member is (object-get with document, "ticket").unwrap with nothing
     value ticket is require-ok of text, text with (text-value with (member.unwrap with nothing)), "read selection ticket"
+    expect (require-ok of text, text with (check-owned-named-window-screenshot with owner, ticket), "verify external fixture ownership") equals "external"
     expect (poll-named-window-screenshot with owner, ticket).is-error with nothing
     expect (read-named-window-screenshot-chunk with owner, ticket, 0).is-error with nothing
     expect (begin-named-window-screenshot with owner, "1").is-error with nothing
@@ -98,7 +99,8 @@ main returns number begin paragraph
     when mode equals "cancel" then
         evaluate require-ok of text, text with (cancel-named-window-screenshot with owner, ticket), "cancel exact selection"
     end when
-    value captured is begin-named-window-screenshot with owner, ticket
+    value captured is when mode equals "deny-external-owned"
+        give (begin-owned-named-window-screenshot with owner, ticket) otherwise give (begin-named-window-screenshot with owner, ticket) end when
     when mode equals "success" or mode equals "wrong-owner" then
         expect (require-ok of text, text with captured, "begin approved capture") equals ticket
         expect (begin-named-window-screenshot with owner, ticket).is-error with nothing

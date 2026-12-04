@@ -70,7 +70,7 @@ if(NILWEBVIEW_BUILD_PROVIDER)
             set_tests_properties(webview.desktop-open-text PROPERTIES TIMEOUT 15)
         endif()
         pkg_check_modules(X11 IMPORTED_TARGET x11)
-        pkg_check_modules(NAMED_X11 IMPORTED_TARGET xcb xcb-shape xcb-res xcb-composite)
+        pkg_check_modules(NAMED_X11 IMPORTED_TARGET xcb xcb-shape xcb-res xcb-composite xcb-render)
         set(NILWEBVIEW_SPELL_DICTIONARY_DIR "/usr/share/hunspell" CACHE PATH "Installed UTF-8 Hunspell dictionaries")
         function(add_linux_webkit_provider target)
             add_library(${target} SHARED src/provider_linux.cpp src/client_chrome_linux.cpp

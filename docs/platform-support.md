@@ -66,9 +66,9 @@ for browser security updates. The new provider does not link GTK3 or
 `webkit2gtk-4.0`/`webkit2gtk-4.1` as a fallback. Desktop tests need an owned
 display and session bus; absence of a working display is not a successful test.
 
-Optional named X11 screenshots use the XCB Shape, Resource, and Composite
-extensions. Install `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-res0-dev`
-and `libxcb-composite0-dev` to build that capability on Ubuntu 24.04.
+Optional named X11 screenshots use the XCB Shape, Resource, Composite, and
+Render extensions. Install `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-res0-dev`
+`libxcb-composite0-dev` and `libxcb-render0-dev` to build that capability on Ubuntu 24.04.
 For qualification, run `tests/native/named_screenshot.py` with the rebuilt
 NIL compiler and interpreter, the provider, and a private Xvfb runner.
 

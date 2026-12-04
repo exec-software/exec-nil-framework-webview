@@ -38,3 +38,14 @@ end paragraph
 public probe-named-window-screenshot receives owner as Window returns Result of text, text begin paragraph
     give wv-named-screenshot with owner.handle, 6, ""
 end paragraph
+
+!!! Host-only check for the exact selected window in this provider context.
+!!! Ownership does not authorize a workspace write or bypass app policy.
+public check-owned-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 7, ticket
+end paragraph
+
+!!! Consumes the prepared ticket only for a currently registered native window.
+public begin-owned-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 8, ticket
+end paragraph

@@ -1648,7 +1648,8 @@ nilwebview_provider_v1_named_screenshot(nilwv_context_v1 *context, std::int64_t 
         }
         std::string argument;
         if (!state.read_text(input, argument, out)) return;
-        if (command == NILWV_NAMED_SCREENSHOT_PREPARE || command == NILWV_NAMED_SCREENSHOT_BEGIN) {
+        if (command == NILWV_NAMED_SCREENSHOT_PREPARE || command == NILWV_NAMED_SCREENSHOT_BEGIN ||
+            command == NILWV_NAMED_SCREENSHOT_BEGIN_OWNED) {
             if (window->initializing || window->load_started ||
                 (window->view && webkit_web_view_is_loading(window->view)) ||
                 !observe_modal_owner(state, window->shell)) {
@@ -1656,7 +1657,18 @@ nilwebview_provider_v1_named_screenshot(nilwv_context_v1 *context, std::int64_t 
                 return;
             }
         }
-        const auto result = window->named_screenshot.command(window->shell, command, argument);
+        std::vector<GdkSurface *> owned;
+        if (command == NILWV_NAMED_SCREENSHOT_PREPARE || command == NILWV_NAMED_SCREENSHOT_BEGIN ||
+            command == NILWV_NAMED_SCREENSHOT_CHECK_OWNED || command == NILWV_NAMED_SCREENSHOT_BEGIN_OWNED) {
+            for (const auto &entry : state.native_windows) {
+                const auto member = entry.lock();
+                if (member && state.live(member) && !member->failed && member->shell &&
+                    gtk_widget_get_mapped(GTK_WIDGET(member->shell))) {
+                    if (auto *surface = gtk_native_get_surface(GTK_NATIVE(member->shell))) owned.push_back(surface);
+                }
+            }
+        }
+        const auto result = window->named_screenshot.command(window->shell, command, argument, owned);
         if (result.code) state.fail(out, result.code, result.text);
         else state.text(out, result.text);
     });

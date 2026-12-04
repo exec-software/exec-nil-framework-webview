@@ -130,6 +130,12 @@ requires an EWMH window manager and refuses composited, obscured, clipped,
 or unsupported-visual windows. Native X11 clients share trust in
 the server and window manager. Window titles do not authenticate a process.
 
+Native hosts can also verify whether the prepared target is one of the
+context’s live X11 surfaces. The owned-only begin operation verifies that
+identity again before capture. For an owned 32-bit GTK window, the provider
+requires an appropriate Render visual and opaque pixels. It reads the exact
+client drawable even when the window manager’s immediate frame is redirected.
+
 The Linux build also produces `build/native/nilwebview-open-text`. An application
 can run it from a verified working directory with that directory’s absolute
 path, a single local filename, `text/plain` or `text/markdown`, and the

@@ -205,7 +205,7 @@ def scenario(args, compiled, name, provider=None):
                 display.compositor()
             if name == "redirected":
                 display.redirect(target)
-            if name.startswith("late-") or name in ("cancel", "hide-owner"):
+            if name.startswith("late-") or name in ("cancel", "hide-owner", "deny-external-owned"):
                 mode = name
             if name == "unsupported-provider":
                 expected_name = "provider does not support named window screenshots"
@@ -259,7 +259,7 @@ def scenario(args, compiled, name, provider=None):
             else:
                 assert "named window changed" in output or "unobscured named window" in output or (
                     name == "late-ambiguity" and "More than one visible window matches." in output
-                ), (name, output)
+                ) or (name == "deny-external-owned" and "not owned by this application context" in output), (name, output)
 
 
 def main():
@@ -291,7 +291,7 @@ def main():
     names = args.case or ("success", "owned-child", "hidden-duplicate", "no-match", "initial-ambiguity",
                           "other-workspace", "initial-occlusion", "clipped", "shaped", "foreign-child", "compositor",
                           "redirected", "late-occlusion", "late-ambiguity", "late-hidden", "late-renamed",
-                          "late-replaced", "late-reused-id", "wrong-owner", "hide-owner", "cancel")
+                          "late-replaced", "late-reused-id", "wrong-owner", "hide-owner", "cancel", "deny-external-owned")
     with TemporaryDirectory(prefix="nil-named-screenshot-program-") as scratch:
         for kind, flags in (("text", []), ("binary", ["--emit-binary-nil"])):
             compiled = Path(scratch) / f"{kind}.nil"

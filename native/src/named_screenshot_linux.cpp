@@ -7,6 +7,7 @@
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_NAMED_SCREENSHOT)
 #include <gdk/x11/gdkx.h>
 #include <xcb/composite.h>
+#include <xcb/render.h>
 #include <xcb/res.h>
 #include <xcb/shape.h>
 #include <xcb/xcbext.h>
@@ -62,6 +63,13 @@ GdkSurface *mapped_surface(GtkWindow *owner) noexcept {
     if (!GDK_IS_X11_SURFACE(surface) || !GDK_IS_TOPLEVEL(surface) ||
         (gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED)) return nullptr;
     return surface;
+}
+
+bool registered_target(GdkSurface *owner, xcb_window_t target, const std::vector<GdkSurface *> &registered) {
+    return std::any_of(registered.begin(), registered.end(), [=](GdkSurface *candidate) {
+        return GDK_IS_X11_SURFACE(candidate) && gdk_surface_get_display(candidate) == gdk_surface_get_display(owner) &&
+            gdk_surface_get_mapped(candidate) && gdk_x11_surface_get_xid(candidate) == target;
+    });
 }
 
 bool local_display(std::string_view display) {
@@ -216,6 +224,7 @@ public:
         if (manager.size() != 1 || manager.front() == XCB_NONE) unproven();
         const auto confirms = values(property(manager.front(), wm_check, XCB_ATOM_WINDOW, 1), XCB_ATOM_WINDOW, 1);
         if (confirms != manager) unproven();
+        window_manager = manager.front();
         const auto compositing = receive<xcb_get_selection_owner_reply_t>(xcb_get_selection_owner(get(), compositor));
         if (compositing->owner != XCB_NONE) unproven();
     }
@@ -261,13 +270,20 @@ public:
     };
     struct Drawable {
         Rect bounds;
-        int r_shift, g_shift, b_shift;
+        int r_shift, g_shift, b_shift, alpha_shift;
         xcb_visualid_t visual;
+        std::uint8_t depth;
         std::vector<xcb_window_t> ancestry;
     };
 
-    Drawable verify_window(xcb_window_t target) {
+    Drawable verify_window(xcb_window_t target, bool registered) {
         const auto target_bounds = bounds(target);
+        const auto visual_id = attrs(target)->visual;
+        const auto [visual, depth] = true_color(visual_id, registered);
+        const auto clients = client_resources();
+        const auto target_client = resource_owner(target, clients);
+        if (!target_client) unproven();
+        const auto manager = depth == 32 ? resource_owner(window_manager, clients) : std::nullopt;
         const auto root_bounds = bounds(screen->root);
         if (root_bounds.width > INT16_MAX || root_bounds.height > INT16_MAX || !root_bounds.contains(target_bounds))
             unproven();
@@ -289,7 +305,12 @@ public:
             const auto translated = bounds(window);
             if (relative.x != translated.x || relative.y != translated.y) unproven();
             verify_shape(window, target_bounds, translated);
-            verify_not_redirected(window);
+            // Xorg can redirect the immediate 32-bit decoration frame onto a
+            // 24-bit root. Admit that frame only if it belongs to the current
+            // EWMH window manager. The capture still reads the client drawable.
+            const bool managed_frame = manager && ancestry.size() == 2 &&
+                has_resource(window, *manager) && geometry(window)->depth == depth;
+            if ((window != target || depth != 32) && !managed_frame) verify_not_redirected(window);
             const auto stack = receive<xcb_query_tree_reply_t>(xcb_query_tree(get(), parent));
             if (stack->children_len > max_windows) unproven();
             const auto *bottom = xcb_query_tree_children(stack.get());
@@ -305,11 +326,10 @@ public:
             }
             window = parent;
         }
-        const auto visual_id = attrs(target)->visual;
-        const auto visual = true_color(visual_id);
-        verify_children(target, visual_id);
+        verify_children(target, visual_id, *target_client);
+        const auto alpha = depth == 32 ? alpha_channel(visual) : -1;
         return {target_bounds, channel_shift(visual.red_mask), channel_shift(visual.green_mask),
-                channel_shift(visual.blue_mask), visual_id, std::move(ancestry)};
+                channel_shift(visual.blue_mask), alpha, visual_id, depth, std::move(ancestry)};
     }
 
     void watch(const Drawable &drawable) {
@@ -349,21 +369,34 @@ public:
     std::vector<std::uint32_t> pixels(Grab &grab, xcb_window_t target, const Drawable &drawable) {
         unsigned bytes_per_pixel = 0, pad = 0;
         for (auto formats = xcb_setup_pixmap_formats_iterator(setup); formats.rem; xcb_format_next(&formats)) {
-            if (formats.data->depth != 24) continue;
+            if (formats.data->depth != drawable.depth) continue;
             bytes_per_pixel = formats.data->bits_per_pixel / 8;
             pad = formats.data->scanline_pad / 8;
             break;
         }
-        if ((bytes_per_pixel != 3 && bytes_per_pixel != 4) || (pad != 1 && pad != 2 && pad != 4)) unproven();
+        if ((bytes_per_pixel != 3 && bytes_per_pixel != 4) || (drawable.depth == 32 && bytes_per_pixel != 4) ||
+            (pad != 1 && pad != 2 && pad != 4)) unproven();
         const auto width = static_cast<unsigned>(drawable.bounds.width);
         const auto height = static_cast<unsigned>(drawable.bounds.height);
-        const auto cookie = xcb_get_image(get(), XCB_IMAGE_FORMAT_Z_PIXMAP, target,
-                                          0, 0, width, height, UINT32_MAX);
+        // The server can back an owned 32-bit GTK surface with a pixmap
+        // even on a non-composited desktop. Reference that exact storage
+        // without redirecting any window or reading the root drawable.
+        const auto backing = drawable.depth == 32 ? reference_backing_pixmap(target) : XCB_NONE;
+        unsigned border = 0;
+        if (backing != XCB_NONE) {
+            border = geometry(target)->border_width;
+            const auto storage = geometry(backing);
+            if (border > INT16_MAX || storage->depth != drawable.depth || storage->width != width + 2 * border ||
+                storage->height != height + 2 * border) unproven();
+        }
+        const auto cookie = xcb_get_image(get(), XCB_IMAGE_FORMAT_Z_PIXMAP, backing != XCB_NONE ? backing : target,
+                                          border, border, width, height, UINT32_MAX);
+        if (backing != XCB_NONE) xcb_free_pixmap(get(), backing);
         grab.release();
         deadline = Clock::now() + capture_timeout;
         const auto image = receive<xcb_get_image_reply_t>(cookie);
         const auto stride = ((width * bytes_per_pixel + pad - 1) / pad) * pad;
-        if (image->depth != 24 || image->visual != drawable.visual || xcb_get_image_data_length(image.get()) < 0 ||
+        if (image->depth != drawable.depth || image->visual != (backing == XCB_NONE ? drawable.visual : XCB_NONE) || xcb_get_image_data_length(image.get()) < 0 ||
             static_cast<unsigned>(xcb_get_image_data_length(image.get())) != ((height * stride + 3) & ~3u)) unproven();
         const auto *data = xcb_get_image_data(image.get());
         const bool little = setup->image_byte_order == XCB_IMAGE_ORDER_LSB_FIRST;
@@ -377,6 +410,9 @@ public:
                     const auto shift = little ? byte * 8 : (bytes_per_pixel - 1 - byte) * 8;
                     value |= std::uint32_t(pixel[byte]) << shift;
                 }
+                // Do not publish RGB data from transparent regions in a
+                // 32-bit native surface. Ordinary opaque GTK surfaces pass.
+                if (drawable.alpha_shift >= 0 && ((value >> drawable.alpha_shift) & 255) != 255) unproven();
                 const auto red = (value >> drawable.r_shift) & 255;
                 const auto green = (value >> drawable.g_shift) & 255;
                 const auto blue = (value >> drawable.b_shift) & 255;
@@ -463,47 +499,88 @@ private:
         if (cairo_region_status(region.get()) != CAIRO_STATUS_SUCCESS ||
             cairo_region_contains_rectangle(region.get(), &requested) != CAIRO_REGION_OVERLAP_IN) unproven();
     }
-    void verify_not_redirected(xcb_window_t window) {
-        if (!composite_present) return;
-        // NameWindowPixmap is a read-only reference to existing redirection.
-        // BadMatch proves this mapped window has no redirected backing pixmap.
+    xcb_pixmap_t reference_backing_pixmap(xcb_window_t window) {
+        if (!composite_present) return XCB_NONE;
+        // NameWindowPixmap references existing storage. BadMatch means the
+        // mapped window has no redirected backing pixmap.
         const auto pixmap = xcb_generate_id(get());
         const auto name = xcb_composite_name_window_pixmap_checked(get(), window, pixmap);
         synchronize();
         const Free<xcb_generic_error_t> error(xcb_request_check(get(), name), std::free);
-        if (!error) xcb_free_pixmap(get(), pixmap);
-        if (!error || error->error_code != XCB_MATCH) unproven();
+        if (!error) return pixmap;
+        if (error->error_code != XCB_MATCH) unproven();
+        return XCB_NONE;
     }
-    xcb_visualtype_t true_color(xcb_visualid_t id) {
+    void verify_not_redirected(xcb_window_t window) {
+        const auto pixmap = reference_backing_pixmap(window);
+        if (pixmap == XCB_NONE) return;
+        xcb_free_pixmap(get(), pixmap);
+        unproven();
+    }
+    std::pair<xcb_visualtype_t, std::uint8_t> true_color(xcb_visualid_t id, bool registered) {
         for (auto depths = xcb_screen_allowed_depths_iterator(screen); depths.rem; xcb_depth_next(&depths)) {
-            if (depths.data->depth != 24) continue;
+            const auto depth = depths.data->depth;
+            if (depth != 24 && !(registered && depth == 32)) continue;
             for (auto visual = xcb_depth_visuals_iterator(depths.data); visual.rem; xcb_visualtype_next(&visual)) {
                 const auto &v = *visual.data;
                 if (v.visual_id == id && v._class == XCB_VISUAL_CLASS_TRUE_COLOR &&
-                    (v.red_mask | v.green_mask | v.blue_mask) == 0xffffff) return v;
+                    (depth == 32 || (v.red_mask | v.green_mask | v.blue_mask) == 0xffffff)) return {v, depth};
             }
+        }
+        unproven();
+    }
+    int alpha_channel(const xcb_visualtype_t &visual) {
+        const auto formats = receive<xcb_render_query_pict_formats_reply_t>(xcb_render_query_pict_formats(get()));
+        auto screens = xcb_render_query_pict_formats_screens_iterator(formats.get());
+        for (auto index = 0; index < screen_index && screens.rem; ++index) xcb_render_pictscreen_next(&screens);
+        if (!screens.rem) unproven();
+        xcb_render_pictformat_t type = 0;
+        for (auto depths = xcb_render_pictscreen_depths_iterator(screens.data); depths.rem; xcb_render_pictdepth_next(&depths)) {
+            if (depths.data->depth != 32) continue;
+            for (auto visuals = xcb_render_pictdepth_visuals_iterator(depths.data); visuals.rem; xcb_render_pictvisual_next(&visuals)) {
+                if (visuals.data->visual == visual.visual_id) type = visuals.data->format;
+            }
+        }
+        for (auto format = xcb_render_query_pict_formats_formats_iterator(formats.get()); format.rem;
+             xcb_render_pictforminfo_next(&format)) {
+            const auto &info = *format.data;
+            if (info.id != type || info.type != XCB_RENDER_PICT_TYPE_DIRECT || info.depth != 32) continue;
+            const auto &channel = info.direct;
+            if (channel.red_mask != 255 || channel.green_mask != 255 || channel.blue_mask != 255 ||
+                channel.alpha_mask != 255 || channel.alpha_shift > 24 ||
+                channel.red_shift != channel_shift(visual.red_mask) ||
+                channel.green_shift != channel_shift(visual.green_mask) ||
+                channel.blue_shift != channel_shift(visual.blue_mask)) unproven();
+            const auto packed = visual.red_mask | visual.green_mask | visual.blue_mask | (255u << channel.alpha_shift);
+            if (packed == UINT32_MAX) return channel.alpha_shift;
         }
         unproven();
     }
     static int channel_shift(std::uint32_t mask) {
-        for (int shift = 0; shift <= 16; ++shift) {
+        for (int shift = 0; shift <= 24; ++shift) {
             if (mask == (255u << shift)) return shift;
         }
         unproven();
     }
-    void verify_children(xcb_window_t target, xcb_visualid_t visual) {
+    std::vector<xcb_res_client_t> client_resources() {
         const auto resources = receive<xcb_res_query_clients_reply_t>(xcb_res_query_clients(get()));
-        if (resources->num_clients > max_windows) unproven();
+        if (resources->num_clients > max_windows || resources->length != resources->num_clients * 2) unproven();
+        const auto *clients = xcb_res_query_clients_clients(resources.get());
+        return {clients, clients + resources->num_clients};
+    }
+    static bool has_resource(xcb_window_t window, const xcb_res_client_t &client) {
+        return (window & ~client.resource_mask) == client.resource_base;
+    }
+    static std::optional<xcb_res_client_t> resource_owner(xcb_window_t window, const std::vector<xcb_res_client_t> &clients) {
         std::optional<xcb_res_client_t> owner;
-        for (auto clients = xcb_res_query_clients_clients_iterator(resources.get());
-             clients.rem; xcb_res_client_next(&clients)) {
-            const auto client = *clients.data;
-            if ((target & ~client.resource_mask) == client.resource_base) {
-                if (owner) unproven();
-                owner = client;
-            }
+        for (const auto &client : clients) {
+            if (!has_resource(window, client)) continue;
+            if (owner) unproven();
+            owner = client;
         }
-        if (!owner) unproven();
+        return owner;
+    }
+    void verify_children(xcb_window_t target, xcb_visualid_t visual, const xcb_res_client_t &owner) {
         std::vector<xcb_window_t> pending{target};
         unsigned checked = 0;
         while (!pending.empty()) {
@@ -518,7 +595,7 @@ private:
                 const auto attributes = attrs(child);
                 if (attributes->map_state != XCB_MAP_STATE_VIEWABLE ||
                     attributes->_class != XCB_WINDOW_CLASS_INPUT_OUTPUT) continue;
-                if ((child & ~owner->resource_mask) != owner->resource_base || attributes->visual != visual) unproven();
+                if (!has_resource(child, owner) || attributes->visual != visual) unproven();
                 verify_not_redirected(child);
                 pending.push_back(child);
             }
@@ -534,6 +611,7 @@ private:
     xcb_atom_t wm_check = XCB_NONE, clients = XCB_NONE, net_name = XCB_NONE, utf8 = XCB_NONE;
     xcb_atom_t current_desktop = XCB_NONE, wm_desktop = XCB_NONE, wm_state = XCB_NONE, hidden = XCB_NONE;
     xcb_atom_t compositor = XCB_NONE;
+    xcb_window_t window_manager = XCB_NONE;
     bool composite_present = false;
 };
 
@@ -594,7 +672,8 @@ void NamedScreenshot::check(GtkWindow *owner) noexcept {
 #endif
 }
 
-NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t operation, std::string_view argument) {
+NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t operation, std::string_view argument,
+                                               const std::vector<GdkSurface *> &owned) {
 #ifdef NILWV_NAMED_X11_AVAILABLE
     check(owner);
     auto *surface = mapped_surface(owner);
@@ -624,7 +703,8 @@ NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t ope
                 Desktop::Grab grab(desktop);
                 desktop.verify_environment(owner_xid);
                 selection->target = desktop.match(selection->query);
-                desktop.watch(desktop.verify_window(selection->target.id));
+                const auto registered = registered_target(surface, selection->target.id, owned);
+                desktop.watch(desktop.verify_window(selection->target.id, registered));
             }
             selection->expiry = Clock::now() + approval_timeout;
             const Text receipt(g_uuid_string_random(), g_free);
@@ -642,7 +722,11 @@ NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t ope
             return {NILWV_E_ARGUMENT, "Invalid named screenshot ticket"};
         auto &selection = *selected_;
         switch (operation) {
-        case NILWV_NAMED_SCREENSHOT_BEGIN: {
+        case NILWV_NAMED_SCREENSHOT_CHECK_OWNED:
+            if (!selection.desktop) stale();
+            return {0, registered_target(surface, selection.target.id, owned) ? "owned" : "external"};
+        case NILWV_NAMED_SCREENSHOT_BEGIN:
+        case NILWV_NAMED_SCREENSHOT_BEGIN_OWNED: {
             if (!selection.desktop) stale();
             auto desktop = std::move(selection.desktop);
             Desktop::Grab grab(*desktop);
@@ -650,7 +734,10 @@ NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t ope
             desktop->verify_environment(owner_xid);
             const auto target = desktop->match(selection.query);
             if (target.id != selection.target.id || target.title != selection.target.title) stale();
-            const auto drawable = desktop->verify_window(target.id);
+            const auto registered = registered_target(surface, target.id, owned);
+            if (operation == NILWV_NAMED_SCREENSHOT_BEGIN_OWNED && !registered)
+                throw Refusal{NILWV_E_NOT_READY, "The selected native window is not owned by this application context"};
+            const auto drawable = desktop->verify_window(target.id, registered);
             auto pixels = desktop->pixels(grab, target.id, drawable);
             selection.width = drawable.bounds.width;
             selection.height = drawable.bounds.height;
@@ -680,12 +767,13 @@ NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t ope
             return {NILWV_E_ARGUMENT, "Invalid named screenshot operation"};
         }
     } catch (const Refusal &failure) {
-        if (operation == NILWV_NAMED_SCREENSHOT_BEGIN && selected_ && !selected_->desktop && selected_->png.empty())
-            invalidate();
+        if ((operation == NILWV_NAMED_SCREENSHOT_BEGIN || operation == NILWV_NAMED_SCREENSHOT_BEGIN_OWNED) &&
+            selected_ && !selected_->desktop && selected_->png.empty()) invalidate();
         return {failure.code, failure.reason};
     }
 #else
     (void)owner;
+    (void)owned;
     if (operation == NILWV_NAMED_SCREENSHOT_PROBE && argument.empty()) return {0, "unavailable"};
     return {NILWV_E_UNAVAILABLE, "Named-window capture is unavailable on this desktop"};
 #endif

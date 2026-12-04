@@ -1394,7 +1394,27 @@ nilwebview_provider_v1_configure_modal(nilwv_context_v1 *context, std::int64_t c
                 return;
             }
         }
+        // GTK otherwise applies a modal grab to every ungrouped top-level window.
+        // Keep the grab within the native transient tree, including nested modals.
+        auto *group = gtk_window_get_group(parent->shell);
+        if (!gtk_window_has_group(parent->shell)) {
+            group = gtk_window_group_new();
+            gtk_window_group_add_window(group, parent->shell);
+            g_object_unref(group); // The grouped windows hold their own references.
+        }
         gtk_window_set_transient_for(child->shell, parent->shell);
+        gtk_window_group_add_window(group, child->shell);
+        for (const auto &entry : state.native_windows) {
+            const auto descendant = entry.lock();
+            if (!descendant || !state.live(descendant) || !descendant->shell) continue;
+            for (auto *ancestor = gtk_window_get_transient_for(descendant->shell); ancestor;
+                 ancestor = gtk_window_get_transient_for(ancestor)) {
+                if (ancestor == child->shell) {
+                    gtk_window_group_add_window(group, descendant->shell);
+                    break;
+                }
+            }
+        }
         gtk_window_set_modal(child->shell, TRUE);
         gtk_window_set_resizable(child->shell, FALSE);
         child->close_on_owner_hide = false;

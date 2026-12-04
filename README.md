@@ -121,6 +121,15 @@ window. The provider transfers a metadata-free PNG in bounded Base64 chunks
 and releases the request when its native parent is hidden or closed.
 [Screenshot portal reference](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html)
 
+The optional Matrix `nilwebview.named_screenshot` API prepares one visible,
+case-insensitive title match on a local X11 desktop. Keep its title and
+one-use ticket in the trusted native approval flow. Prepare reads no pixels.
+After the user approves that exact ticket, the provider rechecks window
+identity, stacking, and ownership before returning a metadata-free PNG. It
+requires an EWMH window manager and refuses composited, obscured, clipped,
+or unsupported-visual windows. Native X11 clients share trust in
+the server and window manager. Window titles do not authenticate a process.
+
 The Linux build also produces `build/native/nilwebview-open-text`. An application
 can run it from a verified working directory with that directory’s absolute
 path, a single local filename, `text/plain` or `text/markdown`, and the

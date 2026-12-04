@@ -66,6 +66,12 @@ for browser security updates. The new provider does not link GTK3 or
 `webkit2gtk-4.0`/`webkit2gtk-4.1` as a fallback. Desktop tests need an owned
 display and session bus; absence of a working display is not a successful test.
 
+Optional named X11 screenshots use the XCB Shape, Resource, and Composite
+extensions. Install `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-res0-dev`
+and `libxcb-composite0-dev` to build that capability on Ubuntu 24.04.
+For qualification, run `tests/native/named_screenshot.py` with the rebuilt
+NIL compiler and interpreter, the provider, and a private Xvfb runner.
+
 Windows uses a 64-bit MSVC build and the checksum-verified Microsoft WebView2
 SDK acquired by `scripts/fetch-webview2.py`. Pass the extracted SDK directory
 through CMake's `NILWEBVIEW_WEBVIEW2_SDK` option. The SDK/loader version and the

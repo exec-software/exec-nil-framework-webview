@@ -35,7 +35,8 @@ enum nilwv_window_control_command_v1 {
     NILWV_WINDOW_USE_TASKBAR = 16,
     NILWV_WINDOW_SHOW_INACTIVE = 17,
     NILWV_WINDOW_MODAL_CLOSE_ON_OWNER_HIDE = 18,
-    NILWV_WINDOW_QUERY_PRESENTATION = 19
+    NILWV_WINDOW_QUERY_PRESENTATION = 19,
+    NILWV_WINDOW_QUERY_CLIENT_CHROME = 20
 };
 
 #define NILWV_WINDOW_STATE_MINIMIZED INT64_C(1)
@@ -49,6 +50,8 @@ enum nilwv_window_control_command_v1 {
 /* The optional export leaves the base ABI table and capability bits intact.
  * QUERY_PRESENTATION returns zero while not mapped or minimized, and a positive
  * generation that changes after the native window is withdrawn or minimized.
+ * QUERY_CLIENT_CHROME returns one when client chrome can be configured on the
+ * window's current display, otherwise zero. It does not change the window.
  * Providers without this optional command return an ordinary unsupported error.
  * A snapshot reports observed native state, not pending requests. Changes
  * return number=1 when accepted. The owner must continue polling and query

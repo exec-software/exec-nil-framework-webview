@@ -1459,6 +1459,7 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         auto *shell = window->shell;
         switch (command) {
         case NILWV_WINDOW_QUERY_STATE: success(out, window_state(shell)); return;
+        case NILWV_WINDOW_QUERY_CLIENT_CHROME: success(out, client_chrome_supported(shell) ? 1 : 0); return;
         case NILWV_WINDOW_QUERY_PRESENTATION: success(out, window->current_presentation()); return;
         case NILWV_WINDOW_MINIMIZE:
             state.close_modal_children(window);

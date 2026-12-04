@@ -46,6 +46,11 @@ window-control-accepted receives surface as Window, command as number returns Re
     end consider
 end paragraph
 
+!!! Reports whether the current native display supports client chrome without changing the window.
+public client-chrome-supported receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 20
+end paragraph
+
 public minimize-window receives surface as Window returns Result of boolean, text begin paragraph
     give window-control-accepted with surface, 1
 end paragraph

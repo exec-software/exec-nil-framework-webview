@@ -18,6 +18,24 @@ public arm-session-microphone receives surface as Window, document as text retur
     give wv-microphone with surface.handle, 3, document
 end paragraph
 
+!!! Query only the optional renewable commands. An older provider may refuse this query.
+public renewable-microphone-available receives surface as Window returns boolean begin paragraph
+    give (wv-microphone with surface.handle, 6, "").is-ok with nothing
+end paragraph
+
+!!! Opt in only after the user's Start gesture in the trusted recording window.
+public arm-renewable-session-microphone receives surface as Window, document as text returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 4, document
+end paragraph
+
+!!! Request extension of the original capture within its current five-minute lease.
+!!! The trusted recording document must implement nilwebviewMicrophoneTrackLive.
+!!! Poll the same operation after 0 (pending); 2 confirms extension.
+!!! The host must separately recheck its session and source authority.
+public renew-session-microphone receives surface as Window returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 5, ""
+end paragraph
+
 public revoke-microphone receives surface as Window returns Result of number, text begin paragraph
     give wv-microphone with surface.handle, 0, ""
 end paragraph

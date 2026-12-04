@@ -94,6 +94,11 @@ if(NILWEBVIEW_BUILD_PROVIDER)
             if(NILWEBVIEW_BUILD_MOCK_CAPTURE_TEST_PROVIDER)
                 add_linux_webkit_provider(nilwebview_mock_capture)
                 target_compile_definitions(nilwebview_mock_capture PRIVATE NILWEBVIEW_PROVIDER_BUILD NILWV_TEST_MOCK_CAPTURE)
+                set(NILWEBVIEW_MOCK_CAPTURE_SESSION_MS "" CACHE STRING "Optional short microphone lease for the mock-capture provider")
+                if(NILWEBVIEW_MOCK_CAPTURE_SESSION_MS)
+                    target_compile_definitions(nilwebview_mock_capture PRIVATE
+                        NILWV_TEST_MICROPHONE_SESSION_MS=${NILWEBVIEW_MOCK_CAPTURE_SESSION_MS})
+                endif()
                 set_target_properties(nilwebview_mock_capture PROPERTIES
                     CXX_EXTENSIONS OFF CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
             endif()

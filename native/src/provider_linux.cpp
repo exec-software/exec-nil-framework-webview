@@ -40,6 +40,15 @@
 namespace {
 using namespace nilwebview;
 struct LinuxContext;
+enum class MicrophoneRenewal { idle, pending, confirmed };
+
+#if defined(NILWV_TEST_MOCK_CAPTURE) && defined(NILWV_TEST_MICROPHONE_SESSION_MS)
+static_assert(NILWV_TEST_MICROPHONE_SESSION_MS >= 1000 &&
+              NILWV_TEST_MICROPHONE_SESSION_MS <= NILWV_MICROPHONE_SESSION_MS);
+constexpr auto session_microphone_duration = std::chrono::milliseconds(NILWV_TEST_MICROPHONE_SESSION_MS);
+#else
+constexpr auto session_microphone_duration = std::chrono::milliseconds(NILWV_MICROPHONE_SESSION_MS);
+#endif
 
 // Revoking this provider must never replace the desktop selection. GDK learns
 // about an external owner's write asynchronously, on both X11 and Wayland.
@@ -127,11 +136,33 @@ struct LinuxWindow final : nilwebview::Window {
     Clock::time_point microphone_deadline;
     std::chrono::milliseconds microphone_duration{NILWV_MICROPHONE_RECORD_MS};
     std::int64_t microphone_state = NILWV_MICROPHONE_IDLE;
+    std::int64_t microphone_presentation = 0;
+    std::vector<std::pair<std::weak_ptr<LinuxWindow>, std::int64_t>> microphone_owners;
+    bool microphone_capturing = false;
+    MicrophoneRenewal microphone_renewal = MicrophoneRenewal::idle;
 
     LinuxWindow() { g_weak_ref_init(&clipboard_content, nullptr); }
 
     bool has_microphone_lease() const noexcept {
         return microphone_state == NILWV_MICROPHONE_ARMED || microphone_state == NILWV_MICROPHONE_GRANTED;
+    }
+    std::int64_t current_presentation() const noexcept {
+        if (!shell || !gtk_widget_get_mapped(GTK_WIDGET(shell))) return 0;
+        auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
+        return GDK_IS_TOPLEVEL(surface) && gdk_surface_get_mapped(surface) &&
+               !(gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED)
+            ? presentation_generation : 0;
+    }
+    bool microphone_owners_current() const noexcept {
+        if (!microphone_presentation || current_presentation() != microphone_presentation) return false;
+        auto *ancestor = gtk_window_get_transient_for(shell);
+        for (const auto &[weak, presentation] : microphone_owners) {
+            const auto owner = weak.lock();
+            if (!owner || owner->failed || !ancestor || ancestor != owner->shell ||
+                owner->current_presentation() != presentation) return false;
+            ancestor = gtk_window_get_transient_for(ancestor);
+        }
+        return !ancestor;
     }
     bool microphone_document_visible() const noexcept {
         if (!view || !shell || !gtk_widget_get_mapped(GTK_WIDGET(shell)) || webkit_web_view_is_loading(view))
@@ -144,19 +175,35 @@ struct LinuxWindow final : nilwebview::Window {
     }
     void invalidate_microphone_lease() noexcept {
         microphone_uri.clear();
+        microphone_presentation = 0;
+        microphone_owners.clear();
+        microphone_capturing = false;
+        microphone_renewal = MicrophoneRenewal::idle;
         microphone_state = NILWV_MICROPHONE_ENDED;
     }
     void revoke_microphone() noexcept {
-        if (has_microphone_lease() && view) {
+        const bool revoke = has_microphone_lease() && view;
+        invalidate_microphone_lease();
+        if (revoke) {
             if (webkit_web_view_get_microphone_capture_state(view) != WEBKIT_MEDIA_CAPTURE_STATE_NONE)
                 webkit_web_view_set_microphone_capture_state(view, WEBKIT_MEDIA_CAPTURE_STATE_NONE);
             webkit_settings_set_enable_media_stream(webkit_web_view_get_settings(view), FALSE);
         }
-        invalidate_microphone_lease();
     }
     void check_microphone() noexcept {
-        if (has_microphone_lease() && (Clock::now() >= microphone_deadline || !microphone_document_visible()))
+        if (has_microphone_lease() && (Clock::now() >= microphone_deadline || !microphone_document_visible() ||
+                                      (microphone_presentation && !microphone_owners_current())))
             revoke_microphone();
+    }
+    bool active_renewable_microphone() const noexcept {
+        return microphone_presentation && microphone_capturing && microphone_state == NILWV_MICROPHONE_GRANTED &&
+               webkit_web_view_get_microphone_capture_state(view) == WEBKIT_MEDIA_CAPTURE_STATE_ACTIVE;
+    }
+    void observe_microphone_capture() noexcept {
+        if (!microphone_presentation || microphone_state != NILWV_MICROPHONE_GRANTED || !view) return;
+        const auto capture = webkit_web_view_get_microphone_capture_state(view);
+        if (capture == WEBKIT_MEDIA_CAPTURE_STATE_ACTIVE) microphone_capturing = true;
+        else if (capture == WEBKIT_MEDIA_CAPTURE_STATE_NONE && microphone_capturing) revoke_microphone();
     }
 
     void cancel_fragment_dispatch() noexcept {
@@ -241,6 +288,29 @@ struct LinuxContext final : Context {
             if (entry.expired()) { entry = window; return; }
         }
         throw std::runtime_error("WebKit window inventory exhausted");
+    }
+    bool bind_microphone_presentation(LinuxWindow &window) const {
+        const auto presentation = window.current_presentation();
+        if (!presentation) return false;
+        decltype(window.microphone_owners) owners;
+        for (auto *ancestor = gtk_window_get_transient_for(window.shell); ancestor;
+             ancestor = gtk_window_get_transient_for(ancestor)) {
+            if (owners.size() == native_windows.size()) return false;
+            bool matched = false;
+            for (const auto &entry : native_windows) {
+                const auto owner = entry.lock();
+                if (!owner || owner->shell != ancestor || owner->failed || !live(owner)) continue;
+                const auto visible = owner->current_presentation();
+                if (!visible) return false;
+                owners.emplace_back(owner, visible);
+                matched = true;
+                break;
+            }
+            if (!matched) return false;
+        }
+        window.microphone_owners = std::move(owners);
+        window.microphone_presentation = presentation;
+        return true;
     }
     void close_modal_children(const std::shared_ptr<LinuxWindow> &owner, bool before_capture_revoke = false) {
         for (const auto &entry : native_windows) {
@@ -478,6 +548,30 @@ gboolean permission_request(WebKitWebView *, WebKitPermissionRequest *request, g
     if (allow) webkit_permission_request_allow(request);
     else webkit_permission_request_deny(request);
     return TRUE;
+}
+
+void microphone_capture_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept {
+    callback(data, [](LinuxContext &, const auto &window) { window->observe_microphone_capture(); });
+}
+
+void microphone_renewal_checked(GObject *object, GAsyncResult *result, gpointer data) noexcept {
+    std::unique_ptr<WeakWindow> requested(static_cast<WeakWindow *>(data));
+    GError *error = nullptr;
+    auto *proof = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(object), result, &error);
+    const bool live_track = proof && jsc_value_is_boolean(proof) && jsc_value_to_boolean(proof);
+    if (proof) g_object_unref(proof);
+    if (error) g_error_free(error);
+    callback(requested.get(), [&](LinuxContext &, const auto &window) {
+        window->check_microphone();
+        if (window->microphone_renewal != MicrophoneRenewal::pending || G_OBJECT(window->view) != object) return;
+        if (!live_track) { window->revoke_microphone(); return; }
+        if (!window->active_renewable_microphone()) {
+            window->microphone_renewal = MicrophoneRenewal::idle;
+            return;
+        }
+        window->microphone_deadline = Clock::now() + window->microphone_duration;
+        window->microphone_renewal = MicrophoneRenewal::confirmed;
+    });
 }
 
 void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept {
@@ -779,6 +873,7 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
             connect_signal(window->view, "close", G_CALLBACK(script_close), window);
             connect_signal(window->view, "script-dialog", G_CALLBACK(script_dialog), window);
             connect_signal(window->view, "permission-request", G_CALLBACK(permission_request), window);
+            connect_signal(window->view, "notify::microphone-capture-state", G_CALLBACK(microphone_capture_changed), window);
             connect_signal(window->view, "load-changed", G_CALLBACK(load_changed), window);
             connect_signal(window->view, "notify::uri", G_CALLBACK(document_uri_changed), window);
             connect_signal(window->view, "load-failed", G_CALLBACK(load_failed), window);
@@ -1282,7 +1377,40 @@ nilwebview_provider_v1_microphone(nilwv_context_v1 *context, std::int64_t id,
             success(out, window->microphone_state);
             return;
         }
-        if ((command != NILWV_MICROPHONE_ARM && command != NILWV_MICROPHONE_ARM_SESSION) ||
+        if (command == NILWV_MICROPHONE_RENEWAL_SUPPORTED) {
+            if (argument.size) { state.fail(out, NILWV_E_ARGUMENT, "Microphone capability query takes no argument"); return; }
+            success(out, 1);
+            return;
+        }
+        if (command == NILWV_MICROPHONE_RENEW_SESSION) {
+            if (argument.size) { state.fail(out, NILWV_E_ARGUMENT, "Microphone renewal takes no argument"); return; }
+            window->check_microphone();
+            window->observe_microphone_capture();
+            if (!window->active_renewable_microphone()) {
+                state.fail(out, NILWV_E_NOT_READY, "Only an active, continuously presented microphone session can be renewed");
+                return;
+            }
+            if (window->microphone_renewal == MicrophoneRenewal::confirmed) {
+                window->microphone_renewal = MicrophoneRenewal::idle;
+                success(out, NILWV_MICROPHONE_GRANTED);
+                return;
+            }
+            if (window->microphone_renewal == MicrophoneRenewal::idle) {
+                // WebKitGTK's public capture getter is a debounced display
+                // indicator. A fresh exact-document check rejects a stopped
+                // track even while that indicator still reports ACTIVE.
+                constexpr char script[] = "typeof window.nilwebviewMicrophoneTrackLive === 'function' && "
+                    "window.nilwebviewMicrophoneTrackLive() === true";
+                auto pending = std::make_unique<WeakWindow>(window);
+                window->microphone_renewal = MicrophoneRenewal::pending;
+                webkit_web_view_evaluate_javascript(window->view, script, sizeof(script) - 1, nullptr, nullptr, nullptr,
+                                                    microphone_renewal_checked, pending.release());
+            }
+            success(out, NILWV_MICROPHONE_RENEW_PENDING);
+            return;
+        }
+        const bool renewable = command == NILWV_MICROPHONE_ARM_RENEWABLE_SESSION;
+        if ((!renewable && command != NILWV_MICROPHONE_ARM && command != NILWV_MICROPHONE_ARM_SESSION) ||
             argument.size > NILWV_MICROPHONE_URI_MAX_BYTES) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid microphone lease action or document");
             return;
@@ -1304,7 +1432,7 @@ nilwebview_provider_v1_microphone(nilwv_context_v1 *context, std::int64_t id,
             return;
         }
         window->microphone_uri = std::move(uri);
-        if (!window->microphone_document_visible()) {
+        if (!window->microphone_document_visible() || (renewable && !state.bind_microphone_presentation(*window))) {
             window->microphone_uri.clear();
             state.fail(out, NILWV_E_NOT_READY, "Show the trusted recording document before arming the microphone");
             return;
@@ -1314,8 +1442,8 @@ nilwebview_provider_v1_microphone(nilwv_context_v1 *context, std::int64_t id,
         webkit_settings_set_enable_mock_capture_devices(settings, TRUE);
 #endif
         webkit_settings_set_enable_media_stream(settings, TRUE);
-        window->microphone_duration = std::chrono::milliseconds(command == NILWV_MICROPHONE_ARM_SESSION
-            ? NILWV_MICROPHONE_SESSION_MS : NILWV_MICROPHONE_RECORD_MS);
+        window->microphone_duration = command == NILWV_MICROPHONE_ARM
+            ? std::chrono::milliseconds(NILWV_MICROPHONE_RECORD_MS) : session_microphone_duration;
         window->microphone_state = NILWV_MICROPHONE_ARMED;
         window->microphone_deadline = Clock::now() + std::chrono::milliseconds(NILWV_MICROPHONE_PROMPT_MS);
         success(out, window->microphone_state);
@@ -1331,13 +1459,7 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         auto *shell = window->shell;
         switch (command) {
         case NILWV_WINDOW_QUERY_STATE: success(out, window_state(shell)); return;
-        case NILWV_WINDOW_QUERY_PRESENTATION: {
-            auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
-            const bool present = gtk_widget_get_mapped(GTK_WIDGET(shell)) && GDK_IS_TOPLEVEL(surface) &&
-                gdk_surface_get_mapped(surface) && !(gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED);
-            success(out, present ? window->presentation_generation : 0);
-            return;
-        }
+        case NILWV_WINDOW_QUERY_PRESENTATION: success(out, window->current_presentation()); return;
         case NILWV_WINDOW_MINIMIZE:
             state.close_modal_children(window);
             if (window->has_microphone_lease()) window->revoke_microphone();

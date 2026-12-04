@@ -22,6 +22,10 @@ the application polls events.
 | `select-file(surface: Window, title: text, filters: text)` | `Result of Operation, text` | Open a native modal file chooser on a shown window. Import `nilwebview.file`. |
 | `save-file(surface: Window, title: text, suggested-name: text, filters: text)` | `Result of Operation, text` | Pick a local destination in a modal Save As dialog with a suggested filename. The matching file selection event supplies a path or cancellation. The caller controls writing and conflict handling. Import `nilwebview.file`. |
 | `arm-microphone(surface: Window, document: text)` | `Result of number, text` | Arm one audio-only permission request on a visible, host-controlled recording document. Import `nilwebview.microphone`. |
+| `arm-session-microphone(surface: Window, document: text)` | `Result of number, text` | Arm one audio-only permission request with a five-minute capture limit. |
+| `renewable-microphone-available(surface: Window)` | `boolean` | Check whether this provider implements renewable leases. |
+| `arm-renewable-session-microphone(surface: Window, document: text)` | `Result of number, text` | Arm one capture with renewal eligibility for this exact native presentation. Call from the application's explicit Start flow. |
+| `renew-session-microphone(surface: Window)` | `Result of number, text` | Request an extension or collect its result. A return value of 0 means pending. A return value of 2 confirms an extension. |
 | `revoke-microphone(surface: Window)`, `microphone-state(surface: Window)` | `Result of number, text` | Stop a lease or read its state (idle, armed, granted, ended as 0–3). |
 
 Linux WebViews disable media streams until armed. Use a fresh view for each
@@ -30,6 +34,20 @@ frames. The desktop provider sees the requested devices and the current
 top-level URL. It cannot authenticate a requesting frame from the permission
 callback. A lease ends on timeout, navigation, hide, minimize, close, or an
 explicit revoke.
+
+A renewable recording document must expose `window.nilwebviewMicrophoneTrackLive()`.
+Return a synchronous boolean from a reference to the original audio track.
+When that track ends, the function must return false for the rest of the
+window's lifetime. The provider checks this function before extending because
+WebKitGTK's native microphone indicator can lag a track stop. The application
+must also check that its own session and selected source are still current.
+
+Poll native events while a renewal is pending. The provider checks the original
+window, every native transient owner, and the original capture again before it
+extends the lease. A brief hide or minimize, navigation, closed owner, stopped
+track, explicit revoke, or elapsed deadline ends the grant. Start again with a
+fresh view and a new user gesture. Applications can continue to use the
+five-minute session arm when the capability check returns false.
 
 File chooser filters are a JSON array of objects with `name` and `extensions`
 fields. Use `[]` for an unfiltered chooser, suffixes such as `"json"` or

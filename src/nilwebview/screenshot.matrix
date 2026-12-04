@@ -18,6 +18,17 @@ public begin-window-screenshot receives owner as Window returns Result of text, 
     give wv-screenshot with owner.handle, 2, ""
 end paragraph
 
+!!! Report whether the owned native window can request the portal's Screen target.
+public probe-screen-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 1, "screen"
+end paragraph
+
+!!! Requires fresh human approval for the entire screen. The system portal
+!!! controls selection and returns the same kind of owner-scoped ticket.
+public begin-screen-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 2, "screen"
+end paragraph
+
 !!! Returns pending, cancelled, or ready with width, height and PNG size as JSON.
 public poll-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
     give wv-screenshot with owner.handle, 3, ticket

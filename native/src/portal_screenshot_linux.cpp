@@ -34,6 +34,7 @@ constexpr char screenshot_interface[] = "org.freedesktop.portal.Screenshot";
 constexpr char request_interface[] = "org.freedesktop.portal.Request";
 constexpr char bus_name[] = "org.freedesktop.DBus";
 constexpr char bus_path[] = "/org/freedesktop/DBus";
+constexpr std::uint32_t screen_target = 1;
 constexpr std::uint32_t window_target = 2;
 constexpr auto selection_timeout = 90s;
 constexpr auto result_retention = 15s;
@@ -114,7 +115,7 @@ std::string portal_owner(GDBusConnection *bus, GCancellable *cancel) {
     return owner && g_dbus_is_unique_name(owner) ? owner : "";
 }
 
-bool supports_window(GDBusConnection *bus, const std::string &owner, GCancellable *cancel) {
+bool supports_target(GDBusConnection *bus, const std::string &owner, std::uint32_t target, GCancellable *cancel) {
     const auto reply = call(bus, owner.c_str(), portal_path, "org.freedesktop.DBus.Properties", "GetAll",
         g_variant_new("(s)", screenshot_interface), G_VARIANT_TYPE("(a{sv})"), cancel);
     if (!reply) return false;
@@ -122,7 +123,7 @@ bool supports_window(GDBusConnection *bus, const std::string &owner, GCancellabl
     std::uint32_t version = 0;
     std::uint32_t targets = 0;
     return g_variant_lookup(fields.get(), "version", "u", &version) && version >= 3 &&
-           g_variant_lookup(fields.get(), "AvailableTargets", "u", &targets) && (targets & window_target);
+           g_variant_lookup(fields.get(), "AvailableTargets", "u", &targets) && (targets & target);
 }
 
 bool same_image_file(const struct stat &a, const struct stat &b) noexcept {
@@ -301,7 +302,7 @@ struct Outcome {
     Image image{};
 };
 
-Outcome request_screenshot(GDBusConnection *bus, const std::string &owner, const std::string &parent,
+Outcome request_screenshot(GDBusConnection *bus, const std::string &owner, const std::string &parent, std::uint32_t target,
                            GMainContext *events, GCancellable *cancel, Clock::time_point deadline) {
     const char *unique = g_dbus_connection_get_unique_name(bus);
     if (!unique || unique[0] != ':' || g_cancellable_is_cancelled(cancel)) return {Phase::refused};
@@ -319,7 +320,7 @@ Outcome request_screenshot(GDBusConnection *bus, const std::string &owner, const
     g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token.c_str()));
     g_variant_builder_add(&options, "{sv}", "interactive", g_variant_new_boolean(TRUE));
     g_variant_builder_add(&options, "{sv}", "modal", g_variant_new_boolean(TRUE));
-    g_variant_builder_add(&options, "{sv}", "target", g_variant_new_uint32(window_target));
+    g_variant_builder_add(&options, "{sv}", "target", g_variant_new_uint32(target));
 
     // The predictable path is subscribed before the call. Authenticate the
     // returned handle too, and never follow a foreign path.
@@ -369,7 +370,7 @@ public:
     GMainContext *const events = g_main_context_new();
 };
 
-Outcome run_portal(const std::string &address, const std::string &parent, GCancellable *cancel,
+Outcome run_portal(const std::string &address, const std::string &parent, std::uint32_t target, GCancellable *cancel,
                    Clock::time_point deadline) {
     Events loop;
     const auto flags = static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
@@ -378,9 +379,9 @@ Outcome run_portal(const std::string &address, const std::string &parent, GCance
         g_dbus_connection_new_for_address_sync(address.c_str(), flags, nullptr, cancel, nullptr), g_object_unref);
     if (!bus) return {Phase::unavailable};
     const auto owner = portal_owner(bus.get(), cancel);
-    if (owner.empty() || !supports_window(bus.get(), owner, cancel)) return {Phase::unavailable};
+    if (owner.empty() || !supports_target(bus.get(), owner, target, cancel)) return {Phase::unavailable};
     return parent.empty() ? Outcome{portal_owner(bus.get(), cancel) == owner ? Phase::available : Phase::unavailable} :
-                           request_screenshot(bus.get(), owner, parent, loop.events, cancel, deadline);
+                           request_screenshot(bus.get(), owner, parent, target, loop.events, cancel, deadline);
 }
 
 } // namespace
@@ -398,11 +399,11 @@ struct PortalScreenshot::Request {
         : deadline(Clock::now() + (capability_probe ? 9s : selection_timeout)), probing(capability_probe), ticket(value) {}
     ~Request() { g_object_unref(cancel); }
 
-    void start(const std::shared_ptr<Request> &request, std::string address, std::string parent) {
-        std::thread([request, address = std::move(address), parent = std::move(parent)] {
+    void start(const std::shared_ptr<Request> &request, std::string address, std::string parent, std::uint32_t target) {
+        std::thread([request, address = std::move(address), parent = std::move(parent), target] {
             auto outcome = Outcome{Phase::refused};
             try {
-                outcome = run_portal(address, parent, request->cancel, request->deadline);
+                outcome = run_portal(address, parent, target, request->cancel, request->deadline);
             } catch (...) {
                 // GTK remains responsive on a transport or allocation failure.
             }
@@ -422,7 +423,8 @@ PortalScreenshot::~PortalScreenshot() { invalidate(); }
 
 void PortalScreenshot::invalidate() noexcept {
     if (auto current = std::exchange(capture_, {})) g_cancellable_cancel(current->cancel);
-    if (auto current = std::exchange(probe_, {})) g_cancellable_cancel(current->cancel);
+    if (auto current = std::exchange(window_probe_, {})) g_cancellable_cancel(current->cancel);
+    if (auto current = std::exchange(screen_probe_, {})) g_cancellable_cancel(current->cancel);
 }
 
 void PortalScreenshot::check(GtkWindow *owner) noexcept {
@@ -443,7 +445,8 @@ void PortalScreenshot::check(GtkWindow *owner) noexcept {
             held.reset();
         }
     };
-    expire(probe_, capability_retention);
+    expire(window_probe_, capability_retention);
+    expire(screen_probe_, capability_retention);
     expire(capture_, result_retention);
 }
 
@@ -451,7 +454,9 @@ PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t c
     check(owner);
     const bool probe = command == NILWV_SCREENSHOT_PROBE;
     if (probe || command == NILWV_SCREENSHOT_BEGIN) {
-        if (!argument.empty()) return {NILWV_E_ARGUMENT, "Invalid interactive screenshot argument"};
+        if (!argument.empty() && argument != "screen")
+            return {NILWV_E_ARGUMENT, "Invalid interactive screenshot target"};
+        const auto target = argument == "screen" ? screen_target : window_target;
         auto *surface = mapped_surface(owner);
         if (!surface) return {NILWV_E_NOT_READY, "Show the native parent before taking a screenshot"};
         auto parent = portal_parent(surface);
@@ -459,7 +464,8 @@ PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t c
         if (parent.empty() || !address || !address[0] || strnlen(address, 4097) > 4096)
             return probe ? PortalScreenshotReply{0, "unavailable"} :
                            PortalScreenshotReply{NILWV_E_UNAVAILABLE, "No parented window screenshot portal"};
-        auto &held = probe ? probe_ : capture_;
+        auto &capability = target == screen_target ? screen_probe_ : window_probe_;
+        auto &held = probe ? capability : capture_;
         if (held) {
             if (!probe) return {NILWV_E_BUSY, "A window screenshot is already held"};
             std::lock_guard<std::mutex> guard(held->lock);
@@ -475,7 +481,7 @@ PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t c
             return {NILWV_E_BUSY, "A native screenshot portal operation is still active"};
         }
         try {
-            request->start(request, address, probe ? std::string{} : std::move(parent));
+            request->start(request, address, probe ? std::string{} : std::move(parent), target);
         } catch (...) {
             active.fetch_sub(1, std::memory_order_relaxed);
             throw;

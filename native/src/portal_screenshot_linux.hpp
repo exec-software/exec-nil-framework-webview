@@ -28,7 +28,8 @@ public:
 private:
     struct Request;
     std::shared_ptr<Request> capture_;
-    std::shared_ptr<Request> probe_;
+    std::shared_ptr<Request> window_probe_;
+    std::shared_ptr<Request> screen_probe_;
 };
 
 } // namespace nilwebview

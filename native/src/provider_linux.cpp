@@ -895,6 +895,26 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
     });
 }
 
+void present_window(GtkWindow *window) {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+    auto *widget = GTK_WIDGET(window);
+    auto *display = gtk_widget_get_display(widget);
+    if (GDK_IS_X11_DISPLAY(display) && gtk_widget_get_realized(widget) && !gtk_widget_get_visible(widget) &&
+        gdk_x11_screen_supports_net_wm_hint(gdk_x11_display_get_screen(display), "_NET_ACTIVE_WINDOW")) {
+        // GTK uses the display's last interaction for already visible windows
+        // but passes CurrentTime when remapping a hidden window.
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        const auto timestamp = gdk_x11_display_get_user_time(display);
+        if (timestamp != GDK_CURRENT_TIME) {
+            gtk_window_present_with_time(window, timestamp);
+            return;
+        }
+        G_GNUC_END_IGNORE_DEPRECATIONS
+    }
+#endif
+    gtk_window_present(window);
+}
+
 void NILWV_CALL show(nilwv_context_v1 *context, std::int64_t id, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
         if (auto window = get_window(state, id, out)) {
@@ -902,7 +922,7 @@ void NILWV_CALL show(nilwv_context_v1 *context, std::int64_t id, nilwv_result_v1
                 const auto token = state.tray->take_activation_token();
                 if (!token.empty()) gtk_window_set_startup_id(window->shell, token.c_str());
             }
-            gtk_window_present(window->shell);
+            present_window(window->shell);
             success(out);
         }
     });

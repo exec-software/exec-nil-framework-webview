@@ -52,6 +52,11 @@ wait-state receives surface as Window, requested as text, enabled as boolean ret
                 when requested equals "above" then set actual to observed.always-on-top end when
                 when requested equals "above-supported" then set actual to observed.always-on-top-supported end when
                 when requested equals "decorated" then set actual to observed.decorated end when
+                when requested equals "mapped" then
+                    value presentation is window-presentation-generation with surface
+                    when presentation.is-error with nothing then give no end when
+                    set actual to (presentation.unwrap with nothing) is greater than 0
+                end when
                 when actual equals enabled then give yes end when
             end block
         end consider
@@ -63,6 +68,7 @@ end paragraph
 
 exercise receives surface as Window, managed as boolean returns number begin paragraph
     when not (wait-ready with surface) then give 1 end when
+    when ((window-presentation-generation with surface).unwrap-or with (minus 1)) does not equal 0 then give 38 end when
     when (set-window-resizable with surface, no).is-error with nothing then give 29 end when
     when (set-window-resizable with surface, yes).is-error with nothing then give 30 end when
     when (set-window-transparent with surface, no).is-error with nothing then give 31 end when
@@ -83,6 +89,11 @@ exercise receives surface as Window, managed as boolean returns number begin par
     when not managed and (show-window with surface).is-error with nothing then give 2 end when
     when (set-window-decorated with surface, yes).is-error with nothing then give 27 end when
     when not (wait-state with surface, "decorated", yes) then give 28 end when
+    when not (wait-state with surface, "mapped", yes) then give 39 end when
+    value first-presentation is (window-presentation-generation with surface).unwrap with nothing
+    when (hide-window with surface).is-error with nothing or not (wait-state with surface, "mapped", no) then give 40 end when
+    when (show-window with surface).is-error with nothing or not (wait-state with surface, "mapped", yes) then give 41 end when
+    when ((window-presentation-generation with surface).unwrap-or with 0) is at most first-presentation then give 42 end when
     when not (wait-state with surface, "above-supported", managed) then give 3 end when
     when not managed then
         when (set-window-always-on-top with surface, yes).is-ok with nothing then give 4 end when
@@ -101,10 +112,14 @@ exercise receives surface as Window, managed as boolean returns number begin par
     when not (wait-state with surface, "above", yes) then give 14 end when
     when (set-window-always-on-top with surface, no).is-error with nothing then give 15 end when
     when not (wait-state with surface, "above", no) then give 16 end when
+    value before-minimize is (window-presentation-generation with surface).unwrap with nothing
     when (minimize-window with surface).is-error with nothing then give 17 end when
     when not (wait-state with surface, "minimized", yes) then give 18 end when
+    when not (wait-state with surface, "mapped", no) then give 43 end when
     when (show-window with surface).is-error with nothing then give 19 end when
     when not (wait-state with surface, "minimized", no) then give 20 end when
+    when not (wait-state with surface, "mapped", yes) then give 44 end when
+    when ((window-presentation-generation with surface).unwrap-or with 0) is at most before-minimize then give 45 end when
     say "Observed all window controls under an EWMH window manager"
     give 0
 end paragraph

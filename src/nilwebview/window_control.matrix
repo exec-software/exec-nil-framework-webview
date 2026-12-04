@@ -33,6 +33,12 @@ public window-state receives surface as Window returns Result of WindowStatus, t
     end consider
 end paragraph
 
+!!! Zero means unmapped or minimized. A positive generation belongs to this native presentation.
+!!! An older provider can reject this optional query while ordinary controls continue to work.
+public window-presentation-generation receives surface as Window returns Result of number, text begin paragraph
+    give wv-window-control with surface.handle, 19
+end paragraph
+
 window-control-accepted receives surface as Window, command as number returns Result of boolean, text begin paragraph
     consider wv-window-control with surface.handle, command
         when Result.Error holding failure then give Result.Error holding failure

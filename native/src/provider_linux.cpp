@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -104,6 +105,12 @@ struct LinuxWindow final : nilwebview::Window {
     std::int64_t script_operation = 0;
     std::int64_t navigation_operation = 0;
     std::int64_t chooser_operation = 0;
+    std::int64_t presentation_generation = 1;
+    void withdraw_presentation() noexcept {
+        if (presentation_generation > 0)
+            presentation_generation = presentation_generation < std::numeric_limits<std::int64_t>::max()
+                ? presentation_generation + 1 : 0;
+    }
     bool initializing = true;
     bool initial_policy = false;
     bool policy_cancelled = false;
@@ -331,6 +338,23 @@ void connect_signal(gpointer object, const char *name, GCallback function,
     state.release();
 }
 
+void presentation_state_changed(GdkToplevel *surface, GParamSpec *, gpointer data) noexcept {
+    callback(data, [&](LinuxContext &, const auto &window) {
+        if (window->shell && gtk_native_get_surface(GTK_NATIVE(window->shell)) == GDK_SURFACE(surface) &&
+            (gdk_toplevel_get_state(surface) & GDK_TOPLEVEL_STATE_MINIMIZED))
+            window->withdraw_presentation();
+    });
+}
+
+void window_mapped(GtkWidget *, gpointer data) noexcept {
+    callback(data, [](LinuxContext &, const auto &window) {
+        auto *surface = gtk_native_get_surface(GTK_NATIVE(window->shell));
+        if (!GDK_IS_TOPLEVEL(surface) || g_object_get_data(G_OBJECT(surface), "nilwv-presentation-observer")) return;
+        connect_signal(surface, "notify::state", G_CALLBACK(presentation_state_changed), window);
+        g_object_set_data(G_OBJECT(surface), "nilwv-presentation-observer", GINT_TO_POINTER(1));
+    });
+}
+
 void modal_owner_state_changed(GdkToplevel *surface, GParamSpec *, gpointer data) noexcept {
     callback(data, [&](LinuxContext &state, const auto &owner) {
         if (owner->shell && gtk_native_get_surface(GTK_NATIVE(owner->shell)) == GDK_SURFACE(surface) &&
@@ -466,6 +490,7 @@ void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept
 
 void window_unmapped(GtkWidget *, gpointer data) noexcept {
     callback(data, [](LinuxContext &, const auto &window) {
+        window->withdraw_presentation();
         window->invalidate_screenshots();
         if (window->has_microphone_lease()) window->revoke_microphone();
         if (window->inspector) window->inspector->close();
@@ -747,6 +772,7 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
             gtk_overlay_set_child(window->overlay, GTK_WIDGET(window->view));
             gtk_window_set_child(window->shell, GTK_WIDGET(window->overlay));
             connect_signal(window->shell, "close-request", G_CALLBACK(close_requested), window);
+            connect_signal(window->shell, "map", G_CALLBACK(window_mapped), window);
             connect_signal(window->shell, "unmap", G_CALLBACK(window_unmapped), window);
             connect_signal(window->view, "close", G_CALLBACK(script_close), window);
             connect_signal(window->view, "script-dialog", G_CALLBACK(script_dialog), window);
@@ -1293,6 +1319,13 @@ nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id
         auto *shell = window->shell;
         switch (command) {
         case NILWV_WINDOW_QUERY_STATE: success(out, window_state(shell)); return;
+        case NILWV_WINDOW_QUERY_PRESENTATION: {
+            auto *surface = gtk_native_get_surface(GTK_NATIVE(shell));
+            const bool present = gtk_widget_get_mapped(GTK_WIDGET(shell)) && GDK_IS_TOPLEVEL(surface) &&
+                gdk_surface_get_mapped(surface) && !(gdk_toplevel_get_state(GDK_TOPLEVEL(surface)) & GDK_TOPLEVEL_STATE_MINIMIZED);
+            success(out, present ? window->presentation_generation : 0);
+            return;
+        }
         case NILWV_WINDOW_MINIMIZE:
             state.close_modal_children(window);
             if (window->has_microphone_lease()) window->revoke_microphone();

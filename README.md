@@ -113,6 +113,14 @@ visible isolated Preview. Install `preview-inspection/libnilwebview-preview-insp
 beside the provider. Only the Preview's isolated WebKit context loads it. The
 Matrix Preview API returns a bounded observation through a window-owned ticket.
 
+The optional Matrix `nilwebview.screenshot` API can request one window from an
+X11 desktop through the system chooser. It requires a mapped native parent
+and a Screenshot v3 portal advertising the Window target. The caller asks
+for explicit per-call approval before beginning. The desktop chooses the
+window. The provider transfers a metadata-free PNG in bounded Base64 chunks
+and releases the request when its native parent is hidden or closed.
+[Screenshot portal reference](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html)
+
 The Linux build also produces `build/native/nilwebview-open-text`. An application
 can run it from a verified working directory with that directory’s absolute
 path, a single local filename, `text/plain` or `text/markdown`, and the

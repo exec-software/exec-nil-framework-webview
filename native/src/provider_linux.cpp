@@ -5,9 +5,11 @@
 #include "desktop_tray_linux.hpp"
 #include "graphics_linux.hpp"
 #include "isolated_preview_linux.hpp"
+#include "portal_screenshot_linux.hpp"
 #include "web_inspector_linux.hpp"
 #include "spell_menu_linux.hpp"
 #include "nilwebview/preview_v1.h"
+#include "nilwebview/screenshot_v1.h"
 #include "nilwebview/tray_v1.h"
 #include "nilwebview/window_control_v1.h"
 #include "nilwebview/microphone_v1.h"
@@ -91,6 +93,7 @@ struct LinuxWindow final : nilwebview::Window {
     std::unique_ptr<WebInspector> inspector;
     std::unique_ptr<SpellMenu> spelling;
     std::unique_ptr<IsolatedPreview> preview;
+    PortalScreenshot screenshot;
     GtkFileChooserNative *chooser_dialog = nullptr;
     GCancellable *script_cancel = nullptr;
     GCancellable *fragment_cancel = nullptr;
@@ -166,6 +169,7 @@ struct LinuxWindow final : nilwebview::Window {
         if (inspector) inspector->close();
         if (spelling) spelling->document_changed();
         if (preview) preview->cancel_observations();
+        screenshot.invalidate();
         revoke_microphone();
         initial_policy = false;
         fragment_navigation = false;
@@ -248,6 +252,7 @@ struct LinuxContext final : Context {
                 if (window->failed || fatal()) window->cancel_native();
                 else {
                     window->check_microphone();
+                    window->screenshot.check(window->shell);
                     if (window->preview) window->preview->check_observations();
                     if (window->chooser_dialog && window->operation != window->chooser_operation)
                         window->close_chooser_dialog();
@@ -322,6 +327,7 @@ void modal_owner_state_changed(GdkToplevel *surface, GParamSpec *, gpointer data
     callback(data, [&](LinuxContext &state, const auto &owner) {
         if (owner->shell && gtk_native_get_surface(GTK_NATIVE(owner->shell)) == GDK_SURFACE(surface) &&
             (gdk_toplevel_get_state(surface) & GDK_TOPLEVEL_STATE_MINIMIZED)) {
+            owner->screenshot.invalidate();
             // GTK and the window manager can report the child first. Never replace
             // that child's immediate revocation with a later native destruction.
             state.close_modal_children(owner, true);
@@ -389,6 +395,7 @@ G_GNUC_END_IGNORE_DEPRECATIONS
 void load_changed(WebKitWebView *, WebKitLoadEvent event, gpointer data) noexcept {
     callback(data, [&](LinuxContext &state, const auto &window) {
         if (event == WEBKIT_LOAD_STARTED) {
+            window->screenshot.invalidate();
             if (window->has_microphone_lease()) window->revoke_microphone();
             if (window->client_chrome) window->client_chrome->document_changed();
             if (window->inspector) window->inspector->close();
@@ -441,6 +448,7 @@ gboolean permission_request(WebKitWebView *, WebKitPermissionRequest *request, g
 
 void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept {
     callback(data, [](LinuxContext &, const auto &window) {
+        window->screenshot.invalidate();
         window->check_microphone();
         if (window->client_chrome) window->client_chrome->document_uri_changed();
         if (window->inspector) window->inspector->document_uri_changed();
@@ -450,6 +458,7 @@ void document_uri_changed(WebKitWebView *, GParamSpec *, gpointer data) noexcept
 
 void window_unmapped(GtkWidget *, gpointer data) noexcept {
     callback(data, [](LinuxContext &, const auto &window) {
+        window->screenshot.invalidate();
         if (window->has_microphone_lease()) window->revoke_microphone();
         if (window->inspector) window->inspector->close();
     });
@@ -1587,6 +1596,35 @@ nilwebview_provider_v1_window_bounds(nilwv_context_v1 *context, std::int64_t id,
         }
 #endif
         state.fail(out, NILWV_E_UNAVAILABLE, "Native screen coordinates are available on X11");
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_screenshot(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
+                                  nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        if (input.size > 40) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid interactive screenshot argument");
+            return;
+        }
+        std::string argument;
+        if (!state.read_text(input, argument, out)) return;
+        if (command == NILWV_SCREENSHOT_BEGIN) {
+            if (window->initializing || window->load_started ||
+                (window->view && webkit_web_view_is_loading(window->view))) {
+                state.fail(out, NILWV_E_NOT_READY, "Show a loaded native window before requesting a screenshot");
+                return;
+            }
+            if (!observe_modal_owner(state, window->shell)) {
+                state.fail(out, NILWV_E_NOT_READY, "No live native screenshot parent");
+                return;
+            }
+        }
+        const auto result = window->screenshot.command(window->shell, command, argument);
+        if (result.code) state.fail(out, result.code, result.text);
+        else state.text(out, result.text);
     });
 }
 

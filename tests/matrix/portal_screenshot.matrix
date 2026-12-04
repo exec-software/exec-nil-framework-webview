@@ -1,0 +1,102 @@
+book tests.portal_screenshot
+
+read everything from nil.std.core
+read nil.std.system
+read nil.std.testing
+read nil.std.threading
+read nilwebview
+read nilwebview.screenshot
+read nilwebview.window_control
+
+constant pending as text is begin text
+{"status":"pending"}
+end text
+
+await-window receives owner as Window begin paragraph
+    repeat for step from 0 to 450
+        value incoming is require-ok of PendingEvent, text with (poll-event with owner), "poll native window"
+        when incoming.is-some with nothing then
+            value event is incoming.unwrap with nothing
+            consider event.kind
+                when EventKind.Ready then give nothing
+                when EventKind.InitializationFailed then evaluate panic with event.detail
+                when EventKind.ProviderFailed then evaluate panic with event.detail
+                when _ then expect yes
+            end consider
+        end when
+        evaluate nil.std.threading::sleep-ms with 12
+    end repeat
+    evaluate panic with "native parent was not ready"
+end paragraph
+
+mapped-owner receives title as text returns Window begin paragraph
+    value owner is require-ok of Window, text with (create-window with title, 480, 360), "create native owner"
+    evaluate await-window with owner
+    evaluate require-ok of boolean, text with (show-window with owner), "show native owner"
+    repeat for offset from 0 to 400
+        evaluate poll-event with owner
+        when (probe-window-screenshot with owner).is-ok with nothing then give owner end when
+        evaluate nil.std.threading::sleep-ms with 12
+    end repeat
+    evaluate panic with "native parent was not mapped"
+end paragraph
+
+availability receives owner as Window returns text begin paragraph
+    repeat for offset from 0 to 400
+        evaluate poll-event with owner
+        value status is require-ok of text, text with (probe-window-screenshot with owner), "probe window portal"
+        when status does not equal "pending" then give status end when
+        evaluate nil.std.threading::sleep-ms with 12
+    end repeat
+    evaluate panic with "window portal capability did not settle"
+end paragraph
+
+ready-image receives owner as Window, ticket as text returns text begin paragraph
+    repeat for offset from 0 to 400
+        evaluate poll-event with owner
+        value status is require-ok of text, text with (poll-window-screenshot with owner, ticket), "poll screenshot"
+        when status does not equal pending then give status end when
+        evaluate nil.std.threading::sleep-ms with 12
+    end repeat
+    evaluate panic with "window screenshot did not settle"
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value mode is nil.std.system::arg with 1
+    value selected is require-ok of Capabilities, text with (configure with provider), "configure native provider"
+    value parent is mapped-owner with "Owner for private window portal"
+    when mode equals "unsupported" then
+        expect (availability with parent) equals "unavailable"
+        evaluate close-window with parent
+        say "Older portal was unavailable."
+        give 0
+    end when
+    expect (availability with parent) equals "available"
+    value unrelated is mapped-owner with "Unrelated native owner"
+    value image is require-ok of text, text with (begin-window-screenshot with parent), "request explicit selection"
+    expect (poll-window-screenshot with unrelated, image).is-error with nothing
+    expect (read-window-screenshot-chunk with unrelated, image, 0).is-error with nothing
+    expect (begin-window-screenshot with parent).is-error with nothing
+    say ready-image with parent, image
+    say require-ok of text, text with (read-window-screenshot-chunk with parent, image, 0), "read first PNG chunk"
+    expect (read-window-screenshot-chunk with parent, image, 196608).is-error with nothing
+    evaluate require-ok of text, text with (cancel-window-screenshot with parent, image), "release PNG"
+    expect (poll-window-screenshot with parent, image).is-error with nothing
+    value cancelled is require-ok of text, text with (begin-window-screenshot with parent), "start selection to cancel"
+    repeat for offset from 0 to 25
+        evaluate poll-event with parent
+        evaluate nil.std.threading::sleep-ms with 12
+    end repeat
+    evaluate require-ok of boolean, text with (hide-window with parent), "hide native parent"
+    expect (poll-window-screenshot with parent, cancelled).is-error with nothing
+    expect (begin-window-screenshot with parent).is-error with nothing
+    repeat for offset from 0 to 25
+        evaluate poll-event with unrelated
+        evaluate nil.std.threading::sleep-ms with 12
+    end repeat
+    evaluate close-window with unrelated
+    evaluate close-window with parent
+    say "Owned window portal passed."
+    give 0
+end paragraph

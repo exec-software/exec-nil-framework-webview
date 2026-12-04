@@ -70,7 +70,9 @@ They use the same opaque window handle and UI thread as the base API.
 | `set-window-always-on-top(surface: Window, enabled: boolean)` | `Result of boolean, text` | Request keep-above on a shown window with a compatible window manager. |
 | `set-window-decorated(surface: Window, enabled: boolean)` | `Result of boolean, text` | Set the native decoration preference. Apply before showing the window for custom browser chrome. |
 | `configure-modal-window(child: Window, parent: Window)` | `Result of boolean, text` | Set a fixed-size modal child with a native transient parent. Wait for both windows to become ready and configure the child before showing it. On Linux, modality applies to the native owner tree, including nested modals. |
+| `client-chrome-supported(surface: Window)` | `Result of boolean, text` | Query display support without changing the window. Older providers may reject the query. |
 | `configure-client-chrome(surface: Window, address: text)` | `Result of boolean, text` | Use document regions for the native frame on a supported window manager. Call after `Ready` and before navigating to the specified trusted document or showing the window. |
+| `set-minimum-window-size(surface: Window, width: number, height: number)` | `Result of boolean, text` | Request minimum logical client dimensions. Zero clears that axis. Older providers may reject the request. |
 | `window-bounds(surface: Window)` | `Result of text, text` | Read a shown window's logical screen position and client dimensions as JSON fields `x`, `y`, `width`, and `height`. |
 | `position-window(surface: Window, x: number, y: number, width: number, height: number)` | `Result of boolean, text` | Request an updated rectangle for a shown native window. Poll and query the observed bounds afterward. |
 

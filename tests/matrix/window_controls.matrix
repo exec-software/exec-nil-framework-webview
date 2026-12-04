@@ -66,8 +66,13 @@ wait-state receives surface as Window, requested as text, enabled as boolean ret
     give no
 end paragraph
 
-exercise receives surface as Window, managed as boolean returns number begin paragraph
+exercise receives surface as Window, mode as text returns number begin paragraph
     when not (wait-ready with surface) then give 1 end when
+    value managed is mode equals "managed-x11"
+    when managed or mode equals "wayland" or mode equals "bare-x11" then
+        value supported is client-chrome-supported with surface
+        when supported.is-error with nothing or (supported.unwrap with nothing) does not equal (mode does not equal "bare-x11") then give 46 end when
+    end when
     when ((window-presentation-generation with surface).unwrap-or with (minus 1)) does not equal 0 then give 38 end when
     when (set-window-resizable with surface, no).is-error with nothing then give 29 end when
     when (set-window-resizable with surface, yes).is-error with nothing then give 30 end when
@@ -134,7 +139,7 @@ main returns number begin paragraph
             give 22
         end block
         when Result.Ok holding surface then begin block
-            value status is exercise with surface, (mode equals "managed-x11")
+            value status is exercise with surface, mode
             when (close-window with surface).is-error with nothing then give 23 end when
             when (window-state with surface).is-ok with nothing then give 24 end when
             give status

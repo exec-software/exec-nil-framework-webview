@@ -94,8 +94,9 @@ URI participates. WebKitGTK publishes the regions from an isolated script
 world and GDK requires a real mouse gesture to move, resize, or maximize.
 Resizable normal windows gain resize edges and corners, and double-clicking a
 draggable region toggles maximization. The GTK provider supports the feature
-on X11 with EWMH move/resize support. Native decorations are kept until the
-trusted document lays out a drag region, and on desktops where the request fails.
+on Wayland and on X11 with EWMH move/resize support. Native decorations are kept
+until the trusted document lays out a drag region, and on desktops where the
+request fails.
 The GTK provider can read screen coordinates on X11. Restoring a rectangle also
 requires the window manager's EWMH placement support. Requests are clamped to
 the selected monitor's work area so saved windows remain reachable.

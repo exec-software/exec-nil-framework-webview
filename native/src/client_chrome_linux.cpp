@@ -1,5 +1,8 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 #include "client_chrome_linux.hpp"
+#if defined(GDK_WINDOWING_WAYLAND)
+#include <gdk/wayland/gdkwayland.h>
+#endif
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
 #include <gdk/x11/gdkx.h>
 #endif
@@ -92,12 +95,15 @@ std::optional<GdkSurfaceEdge> resize_edge(int width, int height, double x, doubl
 } // namespace
 
 bool client_chrome_supported(GtkWindow *window) noexcept {
-#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
     auto *display = gtk_widget_get_display(GTK_WIDGET(window));
+#if defined(GDK_WINDOWING_WAYLAND)
+    if (GDK_IS_WAYLAND_DISPLAY(display)) return true;
+#endif
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
     return GDK_IS_X11_DISPLAY(display) && gdk_x11_screen_supports_net_wm_hint(
         gdk_x11_display_get_screen(display), "_NET_WM_MOVERESIZE");
 #else
-    (void)window;
+    (void)display;
     return false;
 #endif
 }

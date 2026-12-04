@@ -249,6 +249,8 @@ def scenario(args, compiled, name, provider=None):
                         guest.close_display(guest.connection)
             lines = output.splitlines()
             assert process.returncode == 0, (name, output, errors)
+            if name in ("compositor", "unsupported-provider"):
+                assert lines[0] == "unavailable", (name, output)
             assert PRIVATE not in output and "alternate private" not in output, (name, output)
             if mode == "refuse":
                 assert expected_name in output, (name, output, errors)

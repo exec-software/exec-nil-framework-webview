@@ -54,6 +54,9 @@ main returns number begin paragraph
     evaluate await-ready with owner
     expect require-ok of boolean, text with (show-window with owner), "show owner"
     evaluate settle with owner, 25
+    value support is require-ok of text, text with (probe-named-window-screenshot with owner), "named capability"
+    when mode does not equal "refuse" then expect support equals "available" end when
+    say support
     value prepared is prepare-named-window-screenshot with owner, query
     when prepared.is-error with nothing then
         say prepared.unwrap-error with nothing

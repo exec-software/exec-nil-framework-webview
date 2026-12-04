@@ -32,3 +32,9 @@ end paragraph
 public cancel-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
     give wv-named-screenshot with owner.handle, 5, ticket
 end paragraph
+
+!!! Checks whether the owned window can enter the local X11 selection flow.
+!!! The provider does not read window titles or take pixels during this probe.
+public probe-named-window-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 6, ""
+end paragraph

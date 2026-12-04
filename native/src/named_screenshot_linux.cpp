@@ -598,6 +598,18 @@ NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t ope
 #ifdef NILWV_NAMED_X11_AVAILABLE
     check(owner);
     auto *surface = mapped_surface(owner);
+    if (operation == NILWV_NAMED_SCREENSHOT_PROBE) {
+        if (!argument.empty()) return {NILWV_E_ARGUMENT, "Invalid named screenshot probe"};
+        if (!surface) return {0, "unavailable"};
+        try {
+            Desktop desktop(surface);
+            desktop.initialize();
+            desktop.verify_environment(static_cast<xcb_window_t>(gdk_x11_surface_get_xid(surface)));
+            return {0, "available"};
+        } catch (const Refusal &) {
+            return {0, "unavailable"};
+        }
+    }
     if (!surface) return {NILWV_E_UNAVAILABLE, "Named-window capture requires a mapped local X11 owner"};
     const auto owner_xid = static_cast<xcb_window_t>(gdk_x11_surface_get_xid(surface));
     try {
@@ -674,8 +686,7 @@ NamedScreenshotReply NamedScreenshot::command(GtkWindow *owner, std::int64_t ope
     }
 #else
     (void)owner;
-    (void)operation;
-    (void)argument;
+    if (operation == NILWV_NAMED_SCREENSHOT_PROBE && argument.empty()) return {0, "unavailable"};
     return {NILWV_E_UNAVAILABLE, "Named-window capture is unavailable on this desktop"};
 #endif
 }

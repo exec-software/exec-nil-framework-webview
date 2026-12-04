@@ -15,10 +15,12 @@ enum nilwv_named_screenshot_command_v1 {
     NILWV_NAMED_SCREENSHOT_BEGIN = 2,
     NILWV_NAMED_SCREENSHOT_POLL = 3,
     NILWV_NAMED_SCREENSHOT_READ = 4,
-    NILWV_NAMED_SCREENSHOT_CANCEL = 5
+    NILWV_NAMED_SCREENSHOT_CANCEL = 5,
+    NILWV_NAMED_SCREENSHOT_PROBE = 6
 };
 
-/* PREPARE returns {"ticket":"<opaque>","title":"<one matching title>"} for
+/* PROBE takes empty text and reports available or unavailable. It never
+ * lists titles or captures. PREPARE returns {"ticket":"<opaque>","title":"<one matching title>"} for
  * native human approval. No pixels are taken here. BEGIN consumes that ticket
  * after explicit approval and returns the same ticket on success. POLL,
  * READ (ticket:offset) and CANCEL release/read the result with the same PNG

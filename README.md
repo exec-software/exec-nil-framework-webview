@@ -54,6 +54,11 @@ destination and explicitly navigate after the previous operation completes.
 Same-document fragment and history changes may update the current URL without
 loading another document; they do not grant permission to load a new page.
 
+A Linux launcher can set `NILWEBVIEW_APP_ID` to a valid reverse-DNS application
+ID before GTK initializes. GTK uses the ID for native window association on X11
+and Wayland. Set it to the basename of the installed `.desktop` file, without
+its extension. Unset and invalid values leave GTK's existing identity intact.
+
 The Linux provider supports an optional software graphics policy. Call
 `nilwebview.graphics::disable-graphics-acceleration` after configuring the
 provider and before creating the first window to disable WebKit hardware

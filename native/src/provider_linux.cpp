@@ -811,6 +811,11 @@ void NILWV_CALL context_create(nilwv_context_v1 **created, nilwv_result_v1 *out)
     if (g_main_context_get_thread_default() && g_main_context_get_thread_default() != g_main_context_default()) {
         static_error(out, NILWV_E_THREAD, "GTK WebView requires the default UI main context"); return;
     }
+    if (!gtk_is_initialized()) {
+        const auto *application_id = g_getenv("NILWEBVIEW_APP_ID");
+        if (application_id && g_application_id_is_valid(application_id))
+            g_set_prgname(application_id);
+    }
     if (!gtk_init_check()) { static_error(out, NILWV_E_UNAVAILABLE, "GTK4 display initialization failed"); return; }
     try {
         auto context = std::make_unique<nilwv_context_v1>();

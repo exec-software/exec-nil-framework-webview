@@ -118,6 +118,18 @@ end paragraph
 @intrinsic("webview.v1.window_bounds")
 wv-window-bounds receives handle as number, x as number, y as number, width as number, height as number returns Result of text, text
 
+@intrinsic("webview.v1.set_minimum_window_size")
+wv-minimum-window-size receives handle as number, width as number, height as number returns Result of number, text
+
+!!! Set the native minimum logical client size. Zero clears its axis.
+!!! Older providers can return unsupported and continue showing the window.
+public set-minimum-window-size receives surface as Window, width as number, height as number returns Result of boolean, text begin paragraph
+    consider wv-minimum-window-size with surface.handle, width, height
+        when Result.Ok holding status then give Result.Ok holding (status equals 1)
+        when Result.Error holding failure then give Result.Error holding failure
+    end consider
+end paragraph
+
 !!! Read native screen coordinates and client size as JSON.
 public window-bounds receives surface as Window returns Result of text, text begin paragraph
     give wv-window-bounds with surface.handle, 0, 0, 0, 0

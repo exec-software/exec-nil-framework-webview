@@ -87,6 +87,8 @@ struct LinuxWindow final : nilwebview::Window {
     std::weak_ptr<LinuxContext> context;
     GtkWindow *shell = nullptr;
     GtkOverlay *overlay = nullptr;
+    int minimum_width = 0;
+    int minimum_height = 0;
     WebKitWebView *view = nullptr;
     WebKitUserContentManager *manager = nullptr;
     GtkCssProvider *transparent_style = nullptr;
@@ -1080,6 +1082,14 @@ void request_keep_above(LinuxContext &state, GtkWindow *shell, bool enabled, nil
     state.fail(out, NILWV_E_UNAVAILABLE, "Always-on-top requires an X11 window manager with EWMH support");
 }
 
+void apply_window_minimum(const LinuxWindow &window, const GdkRectangle &available) noexcept {
+    const auto floor = [](int requested, int space) {
+        return requested == 0 ? -1 : (space > 0 ? std::min(requested, space) : requested);
+    };
+    gtk_widget_set_size_request(GTK_WIDGET(window.shell),
+        floor(window.minimum_width, available.width), floor(window.minimum_height, available.height));
+}
+
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
 GdkRectangle monitor_work_area(GdkMonitor *monitor) noexcept {
     GdkRectangle rectangle{};
@@ -1123,7 +1133,8 @@ void report_work_area(LinuxContext &state, GtkWindow *shell, GdkDisplay *display
         ",\"width\":" + std::to_string(area.width) + ",\"height\":" + std::to_string(area.height) + "}");
 }
 
-void x11_window_bounds(LinuxContext &state, GdkSurface *surface, GdkRectangle requested, bool query, nilwv_result_v1 *out) {
+void x11_window_bounds(LinuxContext &state, const LinuxWindow &window, GdkSurface *surface,
+                       GdkRectangle requested, bool query, nilwv_result_v1 *out) {
     auto *gdk = gdk_surface_get_display(surface);
     auto *screen = gdk_x11_display_get_screen(gdk);
     auto *display = gdk_x11_display_get_xdisplay(gdk);
@@ -1151,8 +1162,9 @@ void x11_window_bounds(LinuxContext &state, GdkSurface *surface, GdkRectangle re
         state.fail(out, NILWV_E_UNAVAILABLE, "No monitor is available for the saved window");
         return;
     }
-    requested.width = std::min(requested.width, area.width);
-    requested.height = std::min(requested.height, area.height);
+    if (window.minimum_width || window.minimum_height) apply_window_minimum(window, area);
+    requested.width = std::min(std::max(requested.width, window.minimum_width), area.width);
+    requested.height = std::min(std::max(requested.height, window.minimum_height), area.height);
     requested.x = std::clamp(requested.x, area.x, area.x + area.width - requested.width);
     requested.y = std::clamp(requested.y, area.y, area.y + area.height - requested.height);
     gdk_x11_display_error_trap_push(gdk);
@@ -1651,12 +1663,44 @@ nilwebview_provider_v1_window_bounds(nilwv_context_v1 *context, std::int64_t id,
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
         auto *surface = gtk_native_get_surface(GTK_NATIVE(window->shell));
         if (GDK_IS_X11_SURFACE(surface)) {
-            x11_window_bounds(state, surface, {static_cast<int>(x), static_cast<int>(y),
+            x11_window_bounds(state, *window, surface, {static_cast<int>(x), static_cast<int>(y),
                 static_cast<int>(width), static_cast<int>(height)}, query, out);
             return;
         }
 #endif
         state.fail(out, NILWV_E_UNAVAILABLE, "Native screen coordinates are available on X11");
+    });
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_set_minimum_window_size(nilwv_context_v1 *context, std::int64_t id,
+                                               std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
+    invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
+        auto window = get_window(state, id, out);
+        if (!window) return;
+        if (width < 0 || width > 16384 || height < 0 || height > 16384) {
+            state.fail(out, NILWV_E_ARGUMENT, "Invalid WebView minimum dimensions");
+            return;
+        }
+        auto *widget = GTK_WIDGET(window->shell);
+        auto *display = gtk_widget_get_display(widget);
+        auto *surface = gtk_native_get_surface(GTK_NATIVE(window->shell));
+        auto *mapped = surface && gtk_widget_get_mapped(widget) ? gdk_display_get_monitor_at_surface(display, surface) : nullptr;
+        const std::unique_ptr<GdkMonitor, decltype(&g_object_unref)> fallback(mapped ? nullptr :
+            GDK_MONITOR(g_list_model_get_item(gdk_display_get_monitors(display), 0)), g_object_unref);
+        auto *monitor = mapped ? mapped : fallback.get();
+        GdkRectangle available{};
+        if (monitor) {
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
+            if (GDK_IS_X11_DISPLAY(display)) available = monitor_work_area(monitor);
+            else
+#endif
+                gdk_monitor_get_geometry(monitor, &available);
+        }
+        window->minimum_width = static_cast<int>(width);
+        window->minimum_height = static_cast<int>(height);
+        apply_window_minimum(*window, available);
+        success(out);
     });
 }
 

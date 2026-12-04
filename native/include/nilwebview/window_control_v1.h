@@ -13,6 +13,7 @@
 #define NILWV_CONFIGURE_SPELLING_V1_SYMBOL "nilwebview_provider_v1_configure_spelling"
 #define NILWV_CONFIGURE_INSPECTOR_V1_SYMBOL "nilwebview_provider_v1_configure_inspector"
 #define NILWV_WINDOW_BOUNDS_V1_SYMBOL "nilwebview_provider_v1_window_bounds"
+#define NILWV_SET_MINIMUM_WINDOW_SIZE_V1_SYMBOL "nilwebview_provider_v1_set_minimum_window_size"
 
 enum nilwv_window_control_command_v1 {
     NILWV_WINDOW_QUERY_STATE = 0,
@@ -104,5 +105,12 @@ typedef void (NILWV_CALL *nilwv_configure_inspector_v1_fn)(
  * the applied rectangle. */
 typedef void (NILWV_CALL *nilwv_window_bounds_v1_fn)(
     nilwv_context_v1 *, int64_t, int64_t, int64_t, int64_t, int64_t, nilwv_result_v1 *);
+
+/* Set the minimum client width and height in logical pixels, from 0 through
+ * 16384. Zero clears that axis. The provider may cap a requested floor to
+ * the monitor's available size. Resizability and visibility are unchanged.
+ * Ordinary handle and owner thread rules apply. Returns number=1 on success. */
+typedef void (NILWV_CALL *nilwv_set_minimum_window_size_v1_fn)(
+    nilwv_context_v1 *, int64_t, int64_t, int64_t, nilwv_result_v1 *);
 
 #endif

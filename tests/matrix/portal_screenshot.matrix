@@ -29,22 +29,30 @@ await-window receives owner as Window begin paragraph
     evaluate panic with "native parent was not ready"
 end paragraph
 
-mapped-owner receives title as text returns Window begin paragraph
+probe-target receives owner as Window, target as text returns Result of text, text begin paragraph
+    give when target equals "screen" give (probe-screen-screenshot with owner) otherwise give (probe-window-screenshot with owner) end when
+end paragraph
+
+begin-target receives owner as Window, target as text returns Result of text, text begin paragraph
+    give when target equals "screen" give (begin-screen-screenshot with owner) otherwise give (begin-window-screenshot with owner) end when
+end paragraph
+
+mapped-owner receives title as text, target as text returns Window begin paragraph
     value owner is require-ok of Window, text with (create-window with title, 480, 360), "create native owner"
     evaluate await-window with owner
     evaluate require-ok of boolean, text with (show-window with owner), "show native owner"
     repeat for offset from 0 to 400
         evaluate poll-event with owner
-        when (probe-window-screenshot with owner).is-ok with nothing then give owner end when
+        when (probe-target with owner, target).is-ok with nothing then give owner end when
         evaluate nil.std.threading::sleep-ms with 12
     end repeat
     evaluate panic with "native parent was not mapped"
 end paragraph
 
-availability receives owner as Window returns text begin paragraph
+availability receives owner as Window, target as text returns text begin paragraph
     repeat for offset from 0 to 400
         evaluate poll-event with owner
-        value status is require-ok of text, text with (probe-window-screenshot with owner), "probe window portal"
+        value status is require-ok of text, text with (probe-target with owner, target), "probe screenshot portal"
         when status does not equal "pending" then give status end when
         evaluate nil.std.threading::sleep-ms with 12
     end repeat
@@ -64,33 +72,71 @@ end paragraph
 main returns number begin paragraph
     value provider is nil.std.system::arg with 0
     value mode is nil.std.system::arg with 1
+    value target is nil.std.system::arg with 2
     value selected is require-ok of Capabilities, text with (configure with provider), "configure native provider"
-    value parent is mapped-owner with "Owner for private window portal"
+    value parent is mapped-owner with "Owner for private window portal", target
     when mode equals "unsupported" then
-        expect (availability with parent) equals "unavailable"
+        expect (availability with parent, target) equals "unavailable"
         evaluate close-window with parent
         say "Older portal was unavailable."
         give 0
     end when
-    expect (availability with parent) equals "available"
-    value unrelated is mapped-owner with "Unrelated native owner"
-    value image is require-ok of text, text with (begin-window-screenshot with parent), "request explicit selection"
+    when mode equals "no-exporter" then
+        expect (availability with parent, target) equals "unavailable"
+        value refused is begin-target with parent, target
+        when refused.is-ok with nothing then
+            repeat for index from 0 to 35
+                evaluate poll-event with parent
+                evaluate nil.std.threading::sleep-ms with 12
+            end repeat
+            expect (poll-window-screenshot with parent, (refused.unwrap with nothing)).is-error with nothing
+        end when
+        evaluate close-window with parent
+        say "Unexportable parent was unavailable."
+        give 0
+    end when
+    expect (availability with parent, target) equals "available"
+    when mode equals "early-cancel" then
+        value aborted is require-ok of text, text with (begin-target with parent, target), "start asynchronous export"
+        evaluate require-ok of text, text with (cancel-window-screenshot with parent, aborted), "cancel before export"
+        expect (poll-window-screenshot with parent, aborted).is-error with nothing
+        evaluate require-ok of boolean, text with (hide-window with parent), "invalidate hidden generation"
+        evaluate require-ok of boolean, text with (show-window with parent), "restore parent"
+        repeat for index from 0 to 50
+            evaluate poll-event with parent
+            evaluate nil.std.threading::sleep-ms with 12
+        end repeat
+        value restored is require-ok of text, text with (begin-target with parent, target), "request selection on restored parent"
+        say ready-image with parent, restored
+        say require-ok of text, text with (read-window-screenshot-chunk with parent, restored, 0), "read restored screenshot"
+        evaluate require-ok of text, text with (cancel-window-screenshot with parent, restored), "release restored screenshot"
+        !!! Flush the protocol retirement while the Wayland client is still connected.
+        repeat for index from 0 to 12
+            evaluate poll-event with parent
+            evaluate nil.std.threading::sleep-ms with 12
+        end repeat
+        evaluate close-window with parent
+        say "Cancelled export produced no request."
+        give 0
+    end when
+    value unrelated is mapped-owner with "Unrelated native owner", target
+    value image is require-ok of text, text with (begin-target with parent, target), "request explicit selection"
     expect (poll-window-screenshot with unrelated, image).is-error with nothing
     expect (read-window-screenshot-chunk with unrelated, image, 0).is-error with nothing
-    expect (begin-window-screenshot with parent).is-error with nothing
+    expect (begin-target with parent, target).is-error with nothing
     say ready-image with parent, image
     say require-ok of text, text with (read-window-screenshot-chunk with parent, image, 0), "read first PNG chunk"
     expect (read-window-screenshot-chunk with parent, image, 196608).is-error with nothing
     evaluate require-ok of text, text with (cancel-window-screenshot with parent, image), "release PNG"
     expect (poll-window-screenshot with parent, image).is-error with nothing
-    value cancelled is require-ok of text, text with (begin-window-screenshot with parent), "start selection to cancel"
+    value cancelled is require-ok of text, text with (begin-target with parent, target), "start selection to cancel"
     repeat for offset from 0 to 25
         evaluate poll-event with parent
         evaluate nil.std.threading::sleep-ms with 12
     end repeat
     evaluate require-ok of boolean, text with (hide-window with parent), "hide native parent"
     expect (poll-window-screenshot with parent, cancelled).is-error with nothing
-    expect (begin-window-screenshot with parent).is-error with nothing
+    expect (begin-target with parent, target).is-error with nothing
     repeat for offset from 0 to 25
         evaluate poll-event with unrelated
         evaluate nil.std.threading::sleep-ms with 12

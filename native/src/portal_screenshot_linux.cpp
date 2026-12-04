@@ -6,6 +6,10 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/x11/gdkx.h>
 #endif
+#if defined(GDK_WINDOWING_WAYLAND) && GTK_CHECK_VERSION(4, 12, 0)
+#define NILWV_HAVE_WAYLAND_PARENT
+#include <gdk/wayland/gdkwayland.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -39,6 +43,7 @@ constexpr std::uint32_t window_target = 2;
 constexpr auto selection_timeout = 90s;
 constexpr auto result_retention = 15s;
 constexpr auto capability_retention = 3s;
+constexpr auto wayland_export_timeout = 3s;
 constexpr int call_timeout_ms = 3000;
 std::atomic<unsigned> active_probes{0};
 std::atomic<unsigned> active_captures{0};
@@ -83,7 +88,7 @@ GdkSurface *mapped_surface(GtkWindow *owner) noexcept {
     return surface;
 }
 
-std::string portal_parent(GdkSurface *surface) {
+std::string x11_parent(GdkSurface *surface) {
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
     if (GDK_IS_X11_SURFACE(surface)) {
         const auto xid = gdk_x11_surface_get_xid(surface);
@@ -97,6 +102,15 @@ std::string portal_parent(GdkSurface *surface) {
     (void)surface;
 #endif
     return {};
+}
+
+bool is_wayland_parent(GdkSurface *surface) noexcept {
+#ifdef NILWV_HAVE_WAYLAND_PARENT
+    return GDK_IS_WAYLAND_TOPLEVEL(surface);
+#else
+    (void)surface;
+    return false;
+#endif
 }
 
 Variant call(GDBusConnection *bus, const char *peer, const char *path, const char *interface,
@@ -386,37 +400,143 @@ Outcome run_portal(const std::string &address, const std::string &parent, std::u
 
 } // namespace
 
+struct PortalScreenshot::WaylandParent {
+    const Object<GdkSurface> surface;
+    const Clock::time_point deadline = Clock::now() + wayland_export_timeout;
+    std::string handle;
+    bool pending = true;
+
+    explicit WaylandParent(GdkSurface *native)
+        : surface(GDK_SURFACE(g_object_ref(native)), g_object_unref) {}
+    ~WaylandParent() {
+#ifdef NILWV_HAVE_WAYLAND_PARENT
+        drop(GDK_TOPLEVEL(surface.get()), handle.c_str());
+#endif
+    }
+
+    void begin(const std::shared_ptr<WaylandParent> &parent) {
+#ifdef NILWV_HAVE_WAYLAND_PARENT
+        // GTK cannot cancel an export before its handle arrives. Hold at most
+        // one outstanding export for this GDK surface, even across remapping.
+        if (g_object_get_data(G_OBJECT(surface.get()), pending_key)) {
+            pending = false;
+            return;
+        }
+        auto weak = std::make_unique<std::weak_ptr<WaylandParent>>(parent);
+        g_object_set_data(G_OBJECT(surface.get()), pending_key, weak.get());
+        if (gdk_wayland_toplevel_export_handle(GDK_TOPLEVEL(surface.get()), exported, weak.get(), destroy_callback)) {
+            weak.release();
+            return;
+        }
+        g_object_set_data(G_OBJECT(surface.get()), pending_key, nullptr);
+#else
+        (void)parent;
+#endif
+        pending = false;
+    }
+
+#ifdef NILWV_HAVE_WAYLAND_PARENT
+private:
+    static constexpr char pending_key[] = "nilwv-screenshot-pending-export";
+
+    static void drop(GdkToplevel *surface, const char *handle) noexcept {
+        if (handle && handle[0] && !gdk_surface_is_destroyed(GDK_SURFACE(surface)))
+            gdk_wayland_toplevel_drop_exported_handle(surface, handle);
+    }
+
+    static void exported(GdkToplevel *surface, const char *handle, gpointer data) noexcept {
+        const auto parent = static_cast<std::weak_ptr<WaylandParent> *>(data)->lock();
+        if (g_object_get_data(G_OBJECT(surface), pending_key) == data)
+            g_object_set_data(G_OBJECT(surface), pending_key, nullptr);
+        if (parent && parent->pending && parent->surface.get() == GDK_SURFACE(surface)) {
+            parent->pending = false;
+            if (handle && handle[0] && strnlen(handle, 1025) <= 1024 &&
+                g_utf8_validate(handle, -1, nullptr) && Clock::now() < parent->deadline) {
+                try {
+                    parent->handle = handle;
+                    return;
+                } catch (...) {
+                    // Report an unavailable parent and release this export.
+                }
+            }
+        }
+        drop(surface, handle);
+    }
+
+    static void destroy_callback(gpointer data) noexcept {
+        delete static_cast<std::weak_ptr<WaylandParent> *>(data);
+    }
+#endif
+};
+
 struct PortalScreenshot::Request {
     GCancellable *const cancel = g_cancellable_new();
     const Clock::time_point deadline;
     const bool probing;
-    std::uint64_t ticket = 0;
+    const std::uint64_t ticket;
+    const std::string address;
+    const std::uint32_t target;
+    bool reserved = false;
+    bool started = false;
     std::mutex lock;
     Outcome outcome{Phase::pending};
     Clock::time_point completed{};
 
-    Request(bool capability_probe, std::uint64_t value)
-        : deadline(Clock::now() + (capability_probe ? 9s : selection_timeout)), probing(capability_probe), ticket(value) {}
-    ~Request() { g_object_unref(cancel); }
+    Request(bool probe, std::uint64_t ticket, std::string address, std::uint32_t target)
+        : deadline(Clock::now() + (probe ? 9s : selection_timeout)), probing(probe), ticket(ticket),
+          address(std::move(address)), target(target) {}
+    ~Request() {
+        if (reserved && !started) release_slot();
+        g_object_unref(cancel);
+    }
 
-    void start(const std::shared_ptr<Request> &request, std::string address, std::string parent, std::uint32_t target) {
-        std::thread([request, address = std::move(address), parent = std::move(parent), target] {
+    bool reserve() noexcept {
+        if (slot().fetch_add(1, std::memory_order_relaxed) >= (probing ? 4u : 1u)) {
+            release_slot();
+            return false;
+        }
+        reserved = true;
+        return true;
+    }
+
+    bool pending() {
+        std::lock_guard<std::mutex> guard(lock);
+        return outcome.phase == Phase::pending;
+    }
+
+    void complete(Outcome result) {
+        std::lock_guard<std::mutex> guard(lock);
+        if (!g_cancellable_is_cancelled(cancel)) {
+            outcome = std::move(result);
+            completed = Clock::now();
+        }
+    }
+
+    void unavailable() {
+        complete({Phase::unavailable});
+        if (reserved && !started) {
+            reserved = false;
+            release_slot();
+        }
+    }
+
+    void start(const std::shared_ptr<Request> &request, std::string parent) {
+        std::thread([request, parent = std::move(parent)] {
             auto outcome = Outcome{Phase::refused};
             try {
-                outcome = run_portal(address, parent, target, request->cancel, request->deadline);
+                outcome = run_portal(request->address, parent, request->target, request->cancel, request->deadline);
             } catch (...) {
                 // GTK remains responsive on a transport or allocation failure.
             }
-            {
-                std::lock_guard<std::mutex> guard(request->lock);
-                if (!g_cancellable_is_cancelled(request->cancel)) {
-                    request->outcome = std::move(outcome);
-                    request->completed = Clock::now();
-                }
-            }
-            (request->probing ? active_probes : active_captures).fetch_sub(1, std::memory_order_relaxed);
+            request->complete(std::move(outcome));
+            request->release_slot();
         }).detach();
+        started = true;
     }
+
+private:
+    std::atomic<unsigned> &slot() const noexcept { return probing ? active_probes : active_captures; }
+    void release_slot() const noexcept { slot().fetch_sub(1, std::memory_order_relaxed); }
 };
 
 PortalScreenshot::~PortalScreenshot() { invalidate(); }
@@ -425,10 +545,21 @@ void PortalScreenshot::invalidate() noexcept {
     if (auto current = std::exchange(capture_, {})) g_cancellable_cancel(current->cancel);
     if (auto current = std::exchange(window_probe_, {})) g_cancellable_cancel(current->cancel);
     if (auto current = std::exchange(screen_probe_, {})) g_cancellable_cancel(current->cancel);
+    wayland_parent_.reset();
+    g_clear_object(&surface_);
+}
+
+void PortalScreenshot::release_unused_wayland_parent() noexcept {
+    if (!wayland_parent_ || (capture_ && capture_->pending())) return;
+    const auto awaiting_parent = [](const std::shared_ptr<Request> &request) {
+        return request && !request->started && request->pending();
+    };
+    if (!awaiting_parent(window_probe_) && !awaiting_parent(screen_probe_)) wayland_parent_.reset();
 }
 
 void PortalScreenshot::check(GtkWindow *owner) noexcept {
-    if (!mapped_surface(owner)) {
+    auto *surface = mapped_surface(owner);
+    if (!surface || (surface_ && surface != surface_)) {
         invalidate();
         return;
     }
@@ -448,6 +579,30 @@ void PortalScreenshot::check(GtkWindow *owner) noexcept {
     expire(window_probe_, capability_retention);
     expire(screen_probe_, capability_retention);
     expire(capture_, result_retention);
+
+    if (!wayland_parent_) return;
+    auto &parent = *wayland_parent_;
+    if (parent.pending && Clock::now() >= parent.deadline) parent.pending = false;
+    if (parent.pending) {
+        release_unused_wayland_parent();
+        return;
+    }
+    auto advance = [&parent](const std::shared_ptr<Request> &request) {
+        if (!request || request->started || !request->pending()) return;
+        if (!parent.handle.empty()) {
+            try {
+                request->start(request, request->probing ? std::string{} : "wayland:" + parent.handle);
+                return;
+            } catch (...) {
+                // Finish the ticket without issuing an unparented request.
+            }
+        }
+        request->unavailable();
+    };
+    advance(window_probe_);
+    advance(screen_probe_);
+    advance(capture_);
+    release_unused_wayland_parent();
 }
 
 PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t command, std::string_view argument) {
@@ -459,9 +614,10 @@ PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t c
         const auto target = argument == "screen" ? screen_target : window_target;
         auto *surface = mapped_surface(owner);
         if (!surface) return {NILWV_E_NOT_READY, "Show the native parent before taking a screenshot"};
-        auto parent = portal_parent(surface);
+        auto parent = x11_parent(surface);
+        const bool wayland = is_wayland_parent(surface);
         const char *address = g_getenv("DBUS_SESSION_BUS_ADDRESS");
-        if (parent.empty() || !address || !address[0] || strnlen(address, 4097) > 4096)
+        if ((!wayland && parent.empty()) || !address || !address[0] || strnlen(address, 4097) > 4096)
             return probe ? PortalScreenshotReply{0, "unavailable"} :
                            PortalScreenshotReply{NILWV_E_UNAVAILABLE, "No parented window screenshot portal"};
         auto &capability = target == screen_target ? screen_probe_ : window_probe_;
@@ -474,18 +630,18 @@ PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t c
         }
         if (!probe && next_ticket >= std::numeric_limits<std::int64_t>::max())
             return {NILWV_E_UNAVAILABLE, "Window screenshot tickets exhausted"};
-        auto request = std::make_shared<Request>(probe, probe ? 0 : next_ticket++);
-        auto &active = probe ? active_probes : active_captures;
-        if (active.fetch_add(1, std::memory_order_relaxed) >= (probe ? 4u : 1u)) {
-            active.fetch_sub(1, std::memory_order_relaxed);
-            return {NILWV_E_BUSY, "A native screenshot portal operation is still active"};
+        auto request = std::make_shared<Request>(probe, probe ? 0 : next_ticket++, address, target);
+        if (!request->reserve()) return {NILWV_E_BUSY, "A native screenshot portal operation is still active"};
+        if (wayland) {
+            if (!wayland_parent_) {
+                auto exported = std::make_shared<WaylandParent>(surface);
+                exported->begin(exported);
+                wayland_parent_ = std::move(exported);
+            }
+        } else {
+            request->start(request, probe ? std::string{} : std::move(parent));
         }
-        try {
-            request->start(request, address, probe ? std::string{} : std::move(parent), target);
-        } catch (...) {
-            active.fetch_sub(1, std::memory_order_relaxed);
-            throw;
-        }
+        if (!surface_) surface_ = GDK_SURFACE(g_object_ref(surface));
         held = std::move(request);
         return {0, probe ? "pending" : std::to_string(held->ticket)};
     }
@@ -501,6 +657,7 @@ PortalScreenshotReply PortalScreenshot::command(GtkWindow *owner, std::int64_t c
     if (command == NILWV_SCREENSHOT_CANCEL) {
         auto current = std::exchange(capture_, {});
         g_cancellable_cancel(current->cancel);
+        release_unused_wayland_parent();
         return {0, ""};
     }
     std::lock_guard<std::mutex> guard(capture_->lock);

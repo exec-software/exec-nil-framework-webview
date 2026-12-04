@@ -27,6 +27,10 @@ public:
 
 private:
     struct Request;
+    struct WaylandParent;
+    void release_unused_wayland_parent() noexcept;
+    GdkSurface *surface_ = nullptr;
+    std::shared_ptr<WaylandParent> wayland_parent_;
     std::shared_ptr<Request> capture_;
     std::shared_ptr<Request> window_probe_;
     std::shared_ptr<Request> screen_probe_;

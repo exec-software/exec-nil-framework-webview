@@ -49,11 +49,13 @@ def fixture_png():
 
 
 class Portal:
-    def __init__(self, status, image):
+    def __init__(self, status, image, target):
         self.status = status
         self.image = image
         self.windows = []
         self.closed = []
+        self.target = target
+        self.queries = 0
         self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         result = self.bus.call_sync(BUS, BUS_PATH, BUS, "RequestName", GLib.Variant("(su)", (NAME, 4)),
                                     GLib.VariantType.new("(u)"), Gio.DBusCallFlags.NONE, 2000, None)
@@ -63,7 +65,8 @@ class Portal:
         self.bus.register_object(PATH, interface, self.capture, self.get, None)
 
     def get(self, _bus, _sender, _path, _interface, field):
-        value = self.status if field == "version" else 2
+        self.queries += 1
+        value = self.status if field == "version" else self.target
         return GLib.Variant("u", value)
 
     def capture(self, _bus, sender, _path, _interface, _method, args, answer):
@@ -88,16 +91,22 @@ def run_behavior(arguments):
         image = scratch / "selected.png"
         image.write_bytes(fixture_png())
         image.chmod(0o600)
-        portal = Portal(arguments.version, image)
+        target = 1 if arguments.target == "screen" else 2
+        portal = Portal(arguments.version, image, target)
         loop = GLib.MainLoop()
         environment = os.environ | {
             "HOME": str(scratch), "XDG_DATA_HOME": str(scratch), "XDG_CONFIG_HOME": str(scratch),
             "XDG_CACHE_HOME": str(scratch), "GSETTINGS_BACKEND": "memory", "GTK_A11Y": "none",
-            "NO_AT_BRIDGE": "1", "GSK_RENDERER": "cairo", "GDK_BACKEND": "x11", "GIO_USE_VFS": "local",
+            "NO_AT_BRIDGE": "1", "GSK_RENDERER": "cairo", "GDK_BACKEND": arguments.backend, "GIO_USE_VFS": "local",
         }
-        mode = "supported" if arguments.version == 3 else "unsupported"
+        if arguments.no_exporter:
+            mode = "no-exporter"
+        elif arguments.early_cancel:
+            mode = "early-cancel"
+        else:
+            mode = "supported" if arguments.version == 3 else "unsupported"
         with subprocess.Popen([arguments.interpreter, "--no-ai", "--memory-mode=safe", arguments.program,
-                               arguments.provider, mode], cwd=scratch, env=environment,
+                               arguments.provider, mode, arguments.target], cwd=scratch, env=environment,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             def check_exit():
                 if process.poll() is None:
@@ -116,19 +125,26 @@ def run_behavior(arguments):
             stdout, stderr = process.communicate(timeout=3)
         assert process.returncode == 0, (stdout.decode(), stderr.decode())
         lines = stdout.decode().splitlines()
-        if mode == "unsupported":
+        if mode in ("unsupported", "no-exporter"):
             assert not portal.windows and not portal.closed, (portal.windows, portal.closed)
-            assert lines[-1] == "Older portal was unavailable.", lines
+            if mode == "no-exporter":
+                assert lines[-1] == "Unexportable parent was unavailable." and portal.queries == 0, lines
+            else:
+                assert lines[-1] == "Older portal was unavailable.", lines
             return
-        assert lines[-1] == "Owned window portal passed.", lines
-        assert len(portal.windows) == 2 and len(portal.closed) == 1, (portal.windows, portal.closed)
-        assert all(re.fullmatch(r"x11:[0-9a-f]+", parent) for parent, _ in portal.windows), portal.windows
-        assert portal.windows[0][0] == portal.windows[1][0], portal.windows
+        early = mode == "early-cancel"
+        assert lines[-1] == ("Cancelled export produced no request." if early else "Owned window portal passed."), lines
+        assert (len(portal.windows), len(portal.closed)) == ((1, 0) if early else (2, 1)), (portal.windows, portal.closed)
+        pattern = r"x11:[0-9a-f]+" if arguments.backend == "x11" else r"wayland:nilwv-portal-fixture-[0-9]+"
+        assert all(re.fullmatch(pattern, parent) for parent, _ in portal.windows), portal.windows
+        if not early:
+            assert (portal.windows[0][0] == portal.windows[1][0]) == (arguments.backend == "x11"), portal.windows
         tokens = []
         for _, options in portal.windows:
-            assert options["target"] == 2 and options["interactive"] is True and options["modal"] is True, options
+            assert options["target"] == target and options["interactive"] is True and options["modal"] is True, options
             tokens.append(options["handle_token"])
-        assert tokens[0] != tokens[1] and portal.closed[0].endswith(f"/{tokens[1]}"), (tokens, portal.closed)
+        if not early:
+            assert tokens[0] != tokens[1] and portal.closed[0].endswith(f"/{tokens[1]}"), (tokens, portal.closed)
         output = base64.b64decode(lines[-2], validate=True)
         assert output.startswith(b"\x89PNG\r\n\x1a\n") and b"PRIVATE PORTAL" not in output
         assert json.loads(lines[-3]) == {"status": "ready", "width": 16, "height": 8, "bytes": len(output)}
@@ -143,8 +159,16 @@ def main():
         parser.add_argument(f"--{argument}", type=lambda value: Path(value).resolve(strict=True), required=True)
     parser.add_argument("--program", type=Path)
     parser.add_argument("--version", type=int)
+    parser.add_argument("--backend", choices=("x11", "wayland"), default="x11")
+    parser.add_argument("--target", choices=("window", "screen"), default="window")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--no-exporter", action="store_true")
+    modes.add_argument("--early-cancel", action="store_true")
     arguments = parser.parse_args()
-    if not os.environ.get("DISPLAY"):
+    if arguments.backend == "wayland":
+        if not os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+            parser.error("Use an isolated Wayland socket with DISPLAY unset.")
+    elif not os.environ.get("DISPLAY"):
         parser.error("Use an isolated X11 display.")
     if arguments.program:
         run_behavior(arguments)
@@ -155,10 +179,10 @@ def main():
             subprocess.run([arguments.compiler, "--quiet", "--no-bundle", *flags, "-I", arguments.stdlib,
                             "-I", ROOT / "src", "-o", program, ROOT / "tests/matrix/portal_screenshot.matrix"],
                            check=True, timeout=35)
-            for version in (2, 3):
+            for version in ((3,) if arguments.no_exporter or arguments.early_cancel else (2, 3)):
                 subprocess.run(["dbus-run-session", "--", sys.executable, __file__, *sys.argv[1:],
                                 "--version", str(version), "--program", program], check=True, timeout=30)
-    print("Explicit synthetic window selection and X11 owner retirement passed in both NIL encodings.")
+    print(f"Synthetic {arguments.target} portal qualification passed on {arguments.backend} in both NIL encodings.")
 
 
 if __name__ == "__main__":

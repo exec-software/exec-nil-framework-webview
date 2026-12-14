@@ -896,8 +896,13 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
 }
 
 void present_window(GtkWindow *window) {
-#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
     auto *widget = GTK_WIDGET(window);
+    // GTK remembers an explicit minimize across hides even when the window
+    // manager restored the mapped window. Clear it before mapping again.
+    if (gtk_widget_get_realized(widget) && !gtk_widget_get_visible(widget))
+        gtk_window_unminimize(window);
+
+#if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
     auto *display = gtk_widget_get_display(widget);
     if (GDK_IS_X11_DISPLAY(display) && gtk_widget_get_realized(widget) && !gtk_widget_get_visible(widget) &&
         gdk_x11_screen_supports_net_wm_hint(gdk_x11_display_get_screen(display), "_NET_ACTIVE_WINDOW")) {

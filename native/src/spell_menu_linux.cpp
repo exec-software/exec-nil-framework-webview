@@ -26,9 +26,9 @@ constexpr char script[] = R"JS(
 (() => {
     const send = window.webkit.messageHandlers.nilwebviewSpelling;
     const address = location.href;
-    const isEditor = target => location.href === address && target instanceof HTMLTextAreaElement &&
+    const isEditor = target => location.href === address && target instanceof HTMLElement &&
         target.hasAttribute('data-nil-webview-spelling') && target.spellcheck &&
-        !target.disabled && !target.readOnly;
+        (target instanceof HTMLTextAreaElement ? !target.disabled && !target.readOnly : target.isContentEditable);
     createSpellingMarks(isEditor, send);
     let pending, generation = 0;
     function wordAt(snapshot, selectionStart, selectionEnd) {
@@ -44,13 +44,25 @@ constexpr char script[] = R"JS(
             return {word, start, end};
         }
     }
+    function focusedEditor(target) {
+        const editor = document.activeElement;
+        return isEditor(editor) && editor.contains(target) ? editor : null;
+    }
+    function richWord(editor, x, y) {
+        const caret = document.caretRangeFromPoint(x, y);
+        const node = caret?.startContainer;
+        if (!(node instanceof Text) || !editor.contains(node) || !node.parentElement.isContentEditable) return;
+        const word = wordAt(node.data, caret.startOffset, caret.startOffset);
+        if (word) return { ...word, node };
+    }
     addEventListener('contextmenu', event => {
         pending = undefined;
-        const target = event.target;
-        if (!event.isTrusted || event.button !== 2 || !isEditor(target) ||
-            document.activeElement !== target) return;
-        const snapshot = target.value;
-        const word = wordAt(snapshot, target.selectionStart, target.selectionEnd);
+        const target = focusedEditor(event.target);
+        if (!event.isTrusted || event.button !== 2 || !target) return;
+        const textarea = target instanceof HTMLTextAreaElement;
+        const snapshot = textarea ? target.value : target.innerHTML;
+        const word = textarea ? wordAt(snapshot, target.selectionStart, target.selectionEnd) :
+            richWord(target, event.clientX, event.clientY);
         const id = ++generation;
         pending = {id, target, snapshot, word};
         send.postMessage([id, event.clientX, event.clientY, word?.word ?? '',
@@ -60,8 +72,7 @@ constexpr char script[] = R"JS(
     // commands. Use the editor's existing history after page handlers run.
     addEventListener('keydown', event => {
         if (!event.isTrusted || event.defaultPrevented || event.isComposing ||
-            !event.ctrlKey || event.altKey || event.metaKey || !isEditor(event.target) ||
-            document.activeElement !== event.target) return;
+            !event.ctrlKey || event.altKey || event.metaKey || !focusedEditor(event.target)) return;
         const key = event.key.toLowerCase();
         const command = key === 'z' ? (event.shiftKey ? 'redo' : 'undo') :
             key === 'y' && !event.shiftKey ? 'redo' : '';
@@ -71,13 +82,24 @@ constexpr char script[] = R"JS(
         const current = pending;
         pending = undefined;
         if (!current || current.id !== id || !isEditor(current.target) ||
-            current.target !== document.activeElement || current.target.value !== current.snapshot) return;
+            current.target !== document.activeElement) return;
+        const snapshot = current.target instanceof HTMLTextAreaElement ? current.target.value : current.target.innerHTML;
+        if (snapshot !== current.snapshot) return;
         return current;
     }
     globalThis.nilwebviewApplySpelling = (id, correction) => {
         const current = takeEditor(id);
         if (!current?.word) return;
-        current.target.setSelectionRange(current.word.start, current.word.end);
+        const {target, word} = current;
+        if (target instanceof HTMLTextAreaElement) {
+            target.setSelectionRange(word.start, word.end);
+        } else {
+            if (!target.contains(word.node) || !word.node.parentElement.isContentEditable ||
+                word.node.data.slice(word.start, word.end) !== word.word) return;
+            const selection = window.getSelection();
+            if (!selection) return;
+            selection.setBaseAndExtent(word.node, word.start, word.node, word.end);
+        }
         document.execCommand('insertText', false, correction);
     };
     globalThis.nilwebviewApplyEditHistory = (id, redo) => {

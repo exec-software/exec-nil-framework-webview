@@ -11,7 +11,7 @@ wv-configure-spelling receives handle as number, address as text returns Result 
 wv-spelling-words receives handle as number, command as number, words as text returns Result of text, text
 
 !!! Underline misspellings and offer dictionary suggestions in explicitly marked
-!!! textareas in the trusted document when a local dictionary is available.
+!!! editors in the trusted document when a local dictionary is available.
 public configure-spelling receives surface as Window, address as text returns Result of boolean, text begin paragraph
     consider wv-configure-spelling with surface.handle, address
         when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)

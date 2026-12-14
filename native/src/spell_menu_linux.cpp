@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 #include "spell_menu_linux.hpp"
+#include "spell_marks_linux.hpp"
 #include "provider_shared.hpp"
 #include "nilwebview/spelling_v1.h"
 #include <gtk/gtk.h>
@@ -19,6 +20,7 @@ constexpr char world[] = "nilwebview-spelling";
 constexpr char channel[] = "nilwebviewSpelling";
 constexpr auto max_word_bytes = NILWV_SPELLING_WORD_MAX_BYTES;
 constexpr unsigned max_suggestions = 8;
+constexpr unsigned spell_batch_words = 256;
 constexpr std::size_t max_pending_words = 16;
 constexpr char script[] = R"JS(
 (() => {
@@ -27,6 +29,7 @@ constexpr char script[] = R"JS(
     const isEditor = target => location.href === address && target instanceof HTMLTextAreaElement &&
         target.hasAttribute('data-nil-webview-spelling') && target.spellcheck &&
         !target.disabled && !target.readOnly;
+    createSpellingMarks(isEditor, send);
     let pending, generation = 0;
     function wordAt(snapshot, selectionStart, selectionEnd) {
         if (selectionEnd - selectionStart > 128) return;
@@ -115,7 +118,7 @@ public:
     }
 
     std::optional<std::vector<std::string>> corrections(const std::string &word) {
-        if (!handle_ || spell_(handle_, word.c_str())) return std::nullopt;
+        if (!misspelled(word)) return std::nullopt;
         char **raw = nullptr;
         const int count = suggest_(handle_, &raw, word.c_str());
         struct List {
@@ -135,6 +138,10 @@ public:
                 std::find(items.begin(), items.end(), value) == items.end()) items.push_back(std::move(value));
         }
         return items;
+    }
+
+    bool misspelled(const std::string &word) const {
+        return handle_ && !spell_(handle_, word.c_str());
     }
 
 private:
@@ -199,6 +206,18 @@ std::string folded_word(const std::string &word) {
     const String normalized(g_utf8_normalize(folded.get(), -1, G_NORMALIZE_NFC), g_free);
     return normalized.get();
 }
+
+std::string word_at(JSCValue *array, unsigned index) {
+    const JavaScriptValue word(jsc_value_object_get_property_at_index(array, index), g_object_unref);
+    if (!word || !jsc_value_is_string(word.get())) return {};
+    const std::unique_ptr<GBytes, decltype(&g_bytes_unref)> bytes(jsc_value_to_string_as_bytes(word.get()), g_bytes_unref);
+    if (!bytes) return {};
+    gsize size = 0;
+    const auto *text = static_cast<const char *>(g_bytes_get_data(bytes.get(), &size));
+    if (!text || !size || size > max_word_bytes) return {};
+    std::string result(text, size);
+    return valid_word(result) ? result : std::string{};
+}
 } // namespace
 
 struct SpellMenu::State : std::enable_shared_from_this<State> {
@@ -242,23 +261,53 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         return size <= NILWV_SPELLING_WORDS_MAX_BYTES;
     }
 
+    bool learned(const std::string &word) const {
+        const auto key = folded_word(word);
+        return personal_words.count(key) ||
+            std::any_of(learned_words.begin(), learned_words.end(), [&](const auto &item) { return folded_word(item) == key; });
+    }
+
+    void current_document_script(const std::string &call) const {
+        if (trusted_document())
+            webkit_web_view_evaluate_javascript(view, call.c_str(), call.size(), world, nullptr, nullptr, nullptr, nullptr);
+    }
+
+    void refresh_marks() const {
+        current_document_script("globalThis.nilwebviewRefreshSpellingMarks?.()");
+    }
+
+    void receive_marks(JSCValue *message) {
+        const auto id = number_at(message, 1);
+        if (!id || *id < 1 || *id > 9007199254740991.0 || std::trunc(*id) != *id) return;
+        const JavaScriptValue words(jsc_value_object_get_property_at_index(message, 2), g_object_unref);
+        if (!words || !jsc_value_is_array(words.get())) return;
+        const JavaScriptValue length(jsc_value_object_get_property(words.get(), "length"), g_object_unref);
+        if (!length || !jsc_value_is_number(length.get())) return;
+        const auto count = jsc_value_to_double(length.get());
+        if (count < 1 || count > spell_batch_words || std::trunc(count) != count) return;
+        std::string matches;
+        for (unsigned index = 0; index < count; ++index) {
+            const auto word = word_at(words.get(), index);
+            if (word.empty() || !dictionary.misspelled(word) || learned(word)) continue;
+            if (!matches.empty()) matches += ',';
+            matches += std::to_string(index);
+        }
+        current_document_script("globalThis.nilwebviewReceiveSpellingMarks?.(" +
+            std::to_string(static_cast<std::int64_t>(*id)) + ",[" + matches + "])");
+    }
+
     void receive(JSCValue *message) {
-        pending.reset();
         if (!trusted_document() || !jsc_value_is_array(message)) return;
+        if (word_at(message, 0) == "marks") {
+            receive_marks(message);
+            return;
+        }
+        pending.reset();
         const auto id = number_at(message, 0), x = number_at(message, 1), y = number_at(message, 2);
         if (!id || *id < 1 || *id > 9007199254740991.0 || std::trunc(*id) != *id || !x || !y) return;
         const auto can_undo = boolean_at(message, 4), can_redo = boolean_at(message, 5);
         if (!can_undo || !can_redo) return;
-        const JavaScriptValue word(jsc_value_object_get_property_at_index(message, 3), g_object_unref);
-        if (!word || !jsc_value_is_string(word.get())) return;
-        const std::unique_ptr<GBytes, decltype(&g_bytes_unref)> bytes(jsc_value_to_string_as_bytes(word.get()), g_bytes_unref);
-        if (!bytes) return;
-        gsize size = 0;
-        const auto *text = static_cast<const char *>(g_bytes_get_data(bytes.get(), &size));
-        std::string spelling;
-        if (text && size && size <= max_word_bytes) spelling.assign(text, size);
-        if (!valid_word(spelling)) spelling.clear();
-        pending = Target{static_cast<std::int64_t>(*id), *x, *y, Clock::now(), std::move(spelling), *can_undo, *can_redo};
+        pending = Target{static_cast<std::int64_t>(*id), *x, *y, Clock::now(), word_at(message, 3), *can_undo, *can_redo};
     }
 
     void append_editor_items(WebKitContextMenu *menu, WebKitHitTestResult *hit) {
@@ -280,7 +329,7 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         webkit_context_menu_prepend(menu, webkit_context_menu_item_new_separator());
         prepend_action(menu, "nilwebview-edit-redo", "Redo", *target, "", ActionKind::redo, target->can_redo);
         prepend_action(menu, "nilwebview-edit-undo", "Undo", *target, "", ActionKind::undo, target->can_undo);
-        if (target->word.empty() || personal_words.count(folded_word(target->word))) return;
+        if (target->word.empty() || learned(target->word)) return;
         const auto choices = dictionary.corrections(target->word);
         if (!choices) return;
         webkit_context_menu_prepend(menu, webkit_context_menu_item_new_separator());
@@ -322,10 +371,10 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         if (active != action.serial || !trusted_document() || !gtk_widget_get_mapped(GTK_WIDGET(view))) return;
         active = 0;
         if (action.kind == ActionKind::learn) {
-            const auto key = folded_word(action.word);
-            if (can_learn(action.word) && !personal_words.count(key) &&
-                std::none_of(learned_words.begin(), learned_words.end(), [&](const auto &word) { return folded_word(word) == key; }))
+            if (can_learn(action.word) && !learned(action.word)) {
                 learned_words.push_back(action.word);
+                refresh_marks();
+            }
             return;
         }
         std::string call;
@@ -334,7 +383,7 @@ struct SpellMenu::State : std::enable_shared_from_this<State> {
         else
             call = "globalThis.nilwebviewApplyEditHistory?.(" + std::to_string(action.id) + "," +
                 (action.kind == ActionKind::redo ? "true" : "false") + ");";
-        webkit_web_view_evaluate_javascript(view, call.c_str(), call.size(), world, nullptr, nullptr, nullptr, nullptr);
+        current_document_script(call);
     }
 };
 
@@ -348,7 +397,7 @@ SpellMenu::~SpellMenu() {
 }
 
 bool SpellMenu::install() {
-    state_->dictionary.open();
+    const auto marks = state_->dictionary.open() ? spelling_marks_script : "const createSpellingMarks = () => {};";
     message_handler_ = g_signal_connect(manager_, "script-message-received::nilwebviewSpelling",
         G_CALLBACK(+[](WebKitUserContentManager *, JSCValue *value, gpointer data) {
             auto &state = *static_cast<State *>(data);
@@ -356,7 +405,7 @@ bool SpellMenu::install() {
         }), state_.get());
     registered_ = webkit_user_content_manager_register_script_message_handler(manager_, channel, world);
     if (!registered_) return false;
-    const auto source = "if (location.href === " + json_string(state_->uri) + ") {" + script + "}";
+    const auto source = "if (location.href === " + json_string(state_->uri) + ") {" + marks + script + "}";
     auto *injection = webkit_user_script_new_for_world(source.c_str(), WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
         WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, world, nullptr, nullptr);
     if (!injection) return false;
@@ -382,10 +431,12 @@ bool SpellMenu::replace_words(const std::string &words) {
         if (end == std::string::npos) break;
         start = end + 1;
     }
+    const auto changed = next != state_->personal_words;
     state_->personal_words = std::move(next);
     state_->words_loaded = true;
     state_->word_entries = count;
     state_->word_bytes = words.size();
+    if (changed) state_->refresh_marks();
     return true;
 }
 

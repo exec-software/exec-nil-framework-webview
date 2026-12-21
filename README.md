@@ -99,6 +99,35 @@ The provider output is normally `build/native/libnilwebview.so` on Linux,
 Resolve the actual output to an absolute path; loading code from an arbitrary
 download or untrusted writable directory is not a supported trust boundary.
 
+## Use the Matrix source package
+
+Use Git and a NIL SDK that supports both [source packages](https://github.com/exec-software/exec-nil-framework/blob/874621388dc3ea280c11245ae317490b0163c202/docs/tools/packages.md)
+and the `webview.v1` intrinsics. The provider CI pin predates source packages.
+In your application's `nil.project.nildata`, add the following dependency.
+Replace `COMMIT` with the full 40-character hash of a reviewed WebView commit
+containing [the package manifest](nil.package.nildata). Run `git rev-parse HEAD`
+in the corresponding WebView checkout to get that hash.
+
+```text
+  dependencies is an array
+    item is an object
+      name is "nilwebview"
+      git is "https://github.com/exec-software/exec-nil-framework-webview.git"
+      commit is "COMMIT"
+    end object
+  end array
+```
+
+Add `read nilwebview` to your Matrix application. From the application directory
+run `nilbuild fetch`, commit `nil.lock.nildata`, then run `nilbuild build --locked`.
+The package supplies the Matrix API through its own import path. Remove any
+direct include path to this repository's `src` to avoid shadowing the package.
+
+Build and deploy the native provider separately from the matching checkout
+using the [build instructions](#build-and-try-the-example). Pass its trusted
+absolute path to `configure` at runtime. Fetching the source package never
+builds or installs the provider or browser engine. There is no Android provider.
+
 ## Limits and lifecycle
 
 Text is valid UTF-8 without embedded NUL, with a 1 MiB limit per field. JSON can

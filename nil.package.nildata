@@ -1,0 +1,10 @@
+nildata 1
+object
+  schema is "nil.package.v1"
+  name is "nilwebview"
+  description is "Native browser windows for Matrix and the NIL Framework"
+  license is "MIT"
+  importPaths is an array
+    item is "src"
+  end array
+end object

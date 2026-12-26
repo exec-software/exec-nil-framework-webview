@@ -16,7 +16,7 @@ cmake --build build/shared --config Release --parallel 2
 ctest --test-dir build/shared -C Release --output-on-failure
 ```
 
-To test the [source package](README.md#use-the-matrix-source-package), run
+To test the [source package](readme.md#use-the-matrix-source-package), run
 `python3 -B tests/test_package.py --builder "$NIL_SDK/nilbuild"` with a
 package-aware SDK. The test fetches the local repository at **HEAD** into
 a private cache, then builds the message console for the VM and native

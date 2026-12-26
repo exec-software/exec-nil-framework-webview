@@ -18,6 +18,7 @@
 #include "nilwebview/spelling_v1.h"
 #include "nilwebview/clipboard_v1.h"
 #include "nilwebview/graphics_v1.h"
+#include "nilwebview/gtk4_v1.h"
 #include <gtk/gtk.h>
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
 #include <X11/Xatom.h>
@@ -255,7 +256,15 @@ struct LinuxWindow final : nilwebview::Window {
             webkit_user_content_manager_unregister_script_message_handler(manager, "nilwebview", nullptr);
             webkit_user_content_manager_remove_all_scripts(manager);
         }
-        if (shell) gtk_window_destroy(shell);
+        if (shell) {
+            gtk_window_destroy(shell);
+        } else if (view) {
+            // The host owns the box. Consult the retained child instead of
+            // keeping a pointer that could outlive its parent.
+            auto *widget = GTK_WIDGET(view);
+            auto *parent = gtk_widget_get_parent(widget);
+            if (parent && GTK_IS_BOX(parent)) gtk_box_remove(GTK_BOX(parent), widget);
+        }
         if (script_cancel) { g_object_unref(script_cancel); script_cancel = nullptr; }
         if (view) { g_object_unref(view); view = nullptr; }
         if (shell) { g_object_unref(shell); shell = nullptr; }
@@ -338,8 +347,10 @@ struct LinuxContext final : Context {
                 if (window->failed || fatal()) window->cancel_native();
                 else {
                     window->check_microphone();
-                    window->screenshot.check(window->shell);
-                    window->named_screenshot.check(window->shell);
+                    if (window->shell) {
+                        window->screenshot.check(window->shell);
+                        window->named_screenshot.check(window->shell);
+                    }
                     if (window->preview) window->preview->check_observations();
                     if (window->chooser_dialog && window->operation != window->chooser_operation)
                         window->close_chooser_dialog();
@@ -792,6 +803,18 @@ std::shared_ptr<LinuxWindow> get_window(LinuxContext &state, std::int64_t id,
                                      nilwv_result_v1 *out, bool ready = true) {
     return std::static_pointer_cast<LinuxWindow>(state.window(id, out, ready));
 }
+
+// Mounted views borrow their slot. Desktop extensions must never use the
+// enclosing UI window as a provider-owned shell or overlay.
+std::shared_ptr<LinuxWindow> get_standalone_window(LinuxContext &state, std::int64_t id,
+                                                  nilwv_result_v1 *out) {
+    auto window = get_window(state, id, out);
+    if (window && !window->shell) {
+        state.fail(out, NILWV_E_UNAVAILABLE, "This operation requires a standalone WebView window");
+        return {};
+    }
+    return window;
+}
 } // namespace
 
 struct nilwv_context_v1 {
@@ -832,13 +855,26 @@ void NILWV_CALL context_destroy(nilwv_context_v1 *context) noexcept {
     delete context;
 }
 
-void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
-                             std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
+// A logical window is either a standalone shell or the sole WebKit child of
+// an existing host slot. Both share the same context, queue and policy.
+void create_view(nilwv_context_v1 *context, const nilwv_text_v1 *title, std::int64_t width,
+                 std::int64_t height, void *parent_box, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
         std::string copied_title;
-        if (!state.read_text(title, copied_title, out)) return;
-        if (width < 1 || height < 1 || width > 16384 || height > 16384) {
-            state.fail(out, NILWV_E_ARGUMENT, "Window dimensions must be between 1 and 16384"); return;
+        if (title) {
+            if (!state.read_text(*title, copied_title, out)) return;
+            if (width < 1 || height < 1 || width > 16384 || height > 16384) {
+                state.fail(out, NILWV_E_ARGUMENT, "Window dimensions must be between 1 and 16384"); return;
+            }
+        } else {
+            // Only the native runtime resolves a live host slot. GTK type
+            // checks apply to trusted objects, never to caller-supplied IDs.
+            if (!parent_box || !GTK_IS_BOX(parent_box)) {
+                state.fail(out, NILWV_E_ARGUMENT, "A mounted WebView requires a GTK4 box"); return;
+            }
+            if (gtk_widget_get_first_child(GTK_WIDGET(parent_box))) {
+                state.fail(out, NILWV_E_BUSY, "The GTK4 WebView slot is occupied"); return;
+            }
         }
         auto window = std::make_shared<LinuxWindow>();
         window->context = context->state;
@@ -846,11 +882,13 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
         state.window_created = true;
         try {
             state.remember(window);
-            window->shell = GTK_WINDOW(gtk_window_new());
-            if (!window->shell) throw std::runtime_error("GTK window creation failed");
-            g_object_ref_sink(window->shell);
-            gtk_window_set_title(window->shell, copied_title.c_str());
-            gtk_window_set_default_size(window->shell, static_cast<int>(width), static_cast<int>(height));
+            if (title) {
+                window->shell = GTK_WINDOW(gtk_window_new());
+                if (!window->shell) throw std::runtime_error("GTK window creation failed");
+                g_object_ref_sink(window->shell);
+                gtk_window_set_title(window->shell, copied_title.c_str());
+                gtk_window_set_default_size(window->shell, static_cast<int>(width), static_cast<int>(height));
+            }
             window->manager = webkit_user_content_manager_new();
             if (!window->manager) throw std::runtime_error("WebKit message manager creation failed");
             connect_signal(window->manager, "script-message-received::nilwebview", G_CALLBACK(page_message), window);
@@ -869,12 +907,20 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
             // A different view or a previously authorized origin cannot start
             // a stream through WebKit's internal permission cache.
             webkit_settings_set_enable_media_stream(webkit_web_view_get_settings(window->view), FALSE);
-            window->overlay = GTK_OVERLAY(gtk_overlay_new());
-            gtk_overlay_set_child(window->overlay, GTK_WIDGET(window->view));
-            gtk_window_set_child(window->shell, GTK_WIDGET(window->overlay));
-            connect_signal(window->shell, "close-request", G_CALLBACK(close_requested), window);
-            connect_signal(window->shell, "map", G_CALLBACK(window_mapped), window);
-            connect_signal(window->shell, "unmap", G_CALLBACK(window_unmapped), window);
+            auto *widget = GTK_WIDGET(window->view);
+            if (window->shell) {
+                window->overlay = GTK_OVERLAY(gtk_overlay_new());
+                gtk_overlay_set_child(window->overlay, widget);
+                gtk_window_set_child(window->shell, GTK_WIDGET(window->overlay));
+                connect_signal(window->shell, "close-request", G_CALLBACK(close_requested), window);
+                connect_signal(window->shell, "map", G_CALLBACK(window_mapped), window);
+                connect_signal(window->shell, "unmap", G_CALLBACK(window_unmapped), window);
+            } else {
+                gtk_widget_set_visible(widget, FALSE);
+                gtk_widget_set_hexpand(widget, TRUE);
+                gtk_widget_set_vexpand(widget, TRUE);
+                gtk_box_append(GTK_BOX(parent_box), widget);
+            }
             connect_signal(window->view, "close", G_CALLBACK(script_close), window);
             connect_signal(window->view, "script-dialog", G_CALLBACK(script_dialog), window);
             connect_signal(window->view, "permission-request", G_CALLBACK(permission_request), window);
@@ -920,14 +966,25 @@ void present_window(GtkWindow *window) {
     gtk_window_present(window);
 }
 
+void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
+                             std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
+    create_view(context, &title, width, height, nullptr, out);
+}
+
 void NILWV_CALL show(nilwv_context_v1 *context, std::int64_t id, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
         if (auto window = get_window(state, id, out)) {
-            if (state.tray_window == id && state.tray) {
-                const auto token = state.tray->take_activation_token();
-                if (!token.empty()) gtk_window_set_startup_id(window->shell, token.c_str());
+            if (window->shell) {
+                if (state.tray_window == id && state.tray) {
+                    const auto token = state.tray->take_activation_token();
+                    if (!token.empty()) gtk_window_set_startup_id(window->shell, token.c_str());
+                }
+                present_window(window->shell);
+            } else if (gtk_widget_get_parent(GTK_WIDGET(window->view))) {
+                gtk_widget_set_visible(GTK_WIDGET(window->view), TRUE);
+            } else {
+                state.fail(out, NILWV_E_HANDLE, "The mounted WebView has lost its host slot"); return;
             }
-            present_window(window->shell);
             success(out);
         }
     });
@@ -1378,6 +1435,11 @@ nilwebview_provider_v1_get_api(std::uint32_t version, std::uint32_t minimum_size
 }
 
 extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_mount_gtk4(nilwv_context_v1 *context, void *parent_box, nilwv_result_v1 *out) {
+    create_view(context, nullptr, 0, 0, parent_box, out);
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_disable_graphics_acceleration(nilwv_context_v1 *context, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
         if (state.window_created) {
@@ -1398,7 +1460,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_microphone(nilwv_context_v1 *context, std::int64_t id,
                                  std::int64_t command, nilwv_text_v1 argument, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (command == NILWV_MICROPHONE_QUERY || command == NILWV_MICROPHONE_REVOKE) {
             if (argument.size) { state.fail(out, NILWV_E_ARGUMENT, "Microphone query and revoke take no argument"); return; }
@@ -1484,7 +1546,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_window_control(nilwv_context_v1 *context, std::int64_t id,
                                     std::int64_t command, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         auto *shell = window->shell;
         switch (command) {
@@ -1540,7 +1602,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_tray(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
                             nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        if (!get_window(state, id, out)) return;
+        if (!get_standalone_window(state, id, out)) return;
         std::string config;
         if (!state.read_text(input, config, out)) return;
         if (config.size() > NILWV_TRAY_MAX_CONFIG_BYTES ||
@@ -1578,9 +1640,9 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_configure_modal(nilwv_context_v1 *context, std::int64_t child_id,
                                      std::int64_t parent_id, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto child = get_window(state, child_id, out);
+        auto child = get_standalone_window(state, child_id, out);
         if (!child) return;
-        auto parent = get_window(state, parent_id, out);
+        auto parent = get_standalone_window(state, parent_id, out);
         if (!parent) return;
         if (gtk_widget_get_visible(GTK_WIDGET(child->shell))) {
             state.fail(out, NILWV_E_ARGUMENT, "Configure a modal WebView before showing it");
@@ -1624,7 +1686,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_configure_chrome(nilwv_context_v1 *context, std::int64_t id,
                                       nilwv_text_v1 document, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         std::string uri;
         if (!window || !state.read_text(document, uri, out, false)) return;
         if (!navigation_uri(uri) || uri.find('#') != std::string::npos ||
@@ -1650,7 +1712,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_configure_inspector(nilwv_context_v1 *context, std::int64_t id, std::int64_t mode,
                                           nilwv_text_v1 document, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         std::string uri;
         if (!window || !state.read_text(document, uri, out, false)) return;
         if ((mode != NILWV_WINDOW_INSPECTOR_TOGGLE && mode != NILWV_WINDOW_INSPECTOR_TOGGLE_AND_DOCK) ||
@@ -1669,7 +1731,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_configure_spelling(nilwv_context_v1 *context, std::int64_t id,
                                          nilwv_text_v1 document, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         std::string uri;
         if (!window || !state.read_text(document, uri, out, false)) return;
         if (uri.size() > 2048 || !navigation_uri(uri) || uri.find('#') != std::string::npos ||
@@ -1691,7 +1753,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_clipboard(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
                                  nilwv_text_v1 argument, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if ((command != NILWV_CLIPBOARD_SUPPORTED && command != NILWV_CLIPBOARD_SET_TEXT) ||
             (command == NILWV_CLIPBOARD_SUPPORTED && argument.size != 0) ||
@@ -1730,7 +1792,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_clear_clipboard_text(nilwv_context_v1 *context, std::int64_t id,
                                             nilwv_text_v1 expected, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (expected.size > NILWV_CLIPBOARD_MAX_TEXT_BYTES) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid clipboard text length");
@@ -1762,7 +1824,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_spelling_words(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
                                      nilwv_text_v1 argument, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (!window->spelling) {
             state.fail(out, NILWV_E_UNAVAILABLE, "Configure native spelling before installing a wordlist");
@@ -1790,7 +1852,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_window_bounds(nilwv_context_v1 *context, std::int64_t id, std::int64_t x, std::int64_t y,
                                    std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (!x && !y && width == -1 && height == -1) {
 #if defined(GDK_WINDOWING_X11) && defined(NILWV_HAVE_X11)
@@ -1829,7 +1891,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_set_minimum_window_size(nilwv_context_v1 *context, std::int64_t id,
                                                std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (width < 0 || width > 16384 || height < 0 || height > 16384) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid WebView minimum dimensions");
@@ -1861,7 +1923,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_screenshot(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
                                   nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (input.size > 40) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid interactive screenshot argument");
@@ -1890,7 +1952,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_named_screenshot(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
                                         nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (input.size > NILWV_NAMED_SCREENSHOT_QUERY_MAX) {
             state.fail(out, NILWV_E_ARGUMENT, "Invalid named screenshot argument");
@@ -1928,7 +1990,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_preview(nilwv_context_v1 *context, std::int64_t id, std::int64_t command,
                               nilwv_text_v1 input, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         std::string argument;
         if (!window || !state.read_text(input, argument, out)) return;
         if (command >= NILWV_PREVIEW_SNAPSHOT_BEGIN && command <= NILWV_PREVIEW_SNAPSHOT_CANCEL) {
@@ -2095,7 +2157,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_select_folder(nilwv_context_v1 *context, std::int64_t id,
                                     nilwv_text_v1 title, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         std::string label;
         if (!window || !state.read_text(title, label, out)) return;
         open_chooser(state, window, Operation::folder_selection, label, {}, out);
@@ -2106,7 +2168,7 @@ extern "C" NILWV_EXPORT void NILWV_CALL
 nilwebview_provider_v1_select_file(nilwv_context_v1 *context, std::int64_t id,
                                   nilwv_text_v1 title, nilwv_text_v1 filters, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (title.size > NILWV_FILE_TITLE_MAX_BYTES || filters.size > NILWV_FILE_FILTERS_MAX_BYTES) {
             state.fail(out, NILWV_E_ARGUMENT, "File chooser title or filters exceed their bounds");
@@ -2128,7 +2190,7 @@ nilwebview_provider_v1_save_file(nilwv_context_v1 *context, std::int64_t id,
                                 nilwv_text_v1 title, nilwv_text_v1 name, nilwv_text_v1 filters,
                                 nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        auto window = get_window(state, id, out);
+        auto window = get_standalone_window(state, id, out);
         if (!window) return;
         if (title.size > NILWV_FILE_TITLE_MAX_BYTES || name.size > NILWV_FILE_NAME_MAX_BYTES ||
             filters.size > NILWV_FILE_FILTERS_MAX_BYTES) {

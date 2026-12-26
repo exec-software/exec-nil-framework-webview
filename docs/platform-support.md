@@ -76,6 +76,19 @@ Render extensions. Install `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-res0-dev`
 For qualification, run `tests/native/named_screenshot.py` with the rebuilt
 NIL compiler and interpreter, the provider, and a private Xvfb runner.
 
+The Linux provider also exports `nilwebview_provider_v1_mount_gtk4` separately
+from the unchanged `webview.v1` table. A compatible runtime resolves an empty
+`GtkBox` on the UI thread and lends it to the provider. Native addresses stay
+inside that boundary. The returned window ID follows the usual readiness,
+event and navigation rules. Showing it reveals a single expanding WebKit
+child. The host controls the slot's position, size and visibility. Close the
+view before destroying the slot. Closing leaves the box empty and reusable.
+
+To exercise this extension, configure a Linux test build with
+`-DNILWEBVIEW_TEST_GTK_MOUNT=ON`, build it and run
+`ctest -R webview.gtk-mount --output-on-failure` from the build directory
+in an owned desktop session.
+
 Windows uses a 64-bit MSVC build and the checksum-verified Microsoft WebView2
 SDK acquired by `scripts/fetch-webview2.py`. Pass the extracted SDK directory
 through CMake's `NILWEBVIEW_WEBVIEW2_SDK` option. The SDK/loader version and the

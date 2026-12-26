@@ -175,6 +175,28 @@ PNG. A ticket expires after ten seconds or when its page, layout, mapped
 visibility, or owner changes. Capture may be unavailable on other or older
 providers. Captures contain only the isolated Preview WebView surface.
 
+## Optional Linux child view
+
+Read `nilwebview.mount` alongside `nilwebview` and `nil.std.ui` to use
+`mount-view(parent: nil.std.ui.Widget)`. It returns the same
+`Result of nilwebview.Window, text` as `create-window`. The companion book
+requires the framework's `webview.v1.mount` intrinsic and a GTK4 provider
+with the [child extension](platform-support.md). Ordinary clients can
+continue to import only the base book.
+
+Use an empty row or column as the slot. The UI owns its allocation and
+visibility. Give it expansion in both directions to fill the host. Mount
+reserves the slot, so a second browser or ordinary child is rejected.
+After `Ready`, show the WebView and the enclosing UI window. Poll both
+queues on their UI thread. Closing the WebView releases the slot for reuse.
+Destroying an ancestor also invalidates the view, including pending work.
+Unsupported providers return an error without opening a fallback window.
+
+The host owns the top-level window. The Linux provider returns
+`NILWV_E_UNAVAILABLE` if a mounted view is passed to a desktop extension
+that requires a standalone window, including window controls, modal
+configuration, file dialogs, screenshots and isolated previews.
+
 ## Window and operation lifecycle
 
 Creation success means that a pending handle exists. It is followed by exactly

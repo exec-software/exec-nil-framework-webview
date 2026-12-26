@@ -5,6 +5,8 @@ load a page or inline HTML, and exchange JSON messages with JavaScript.
 The Matrix application controls navigation and window lifetime. A native
 provider connects it to the browser engine on each operating system.
 
+[Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
+
 | Desktop | Browser provider | Build requirements |
 | --- | --- | --- |
 | Linux x86-64 | WebKitGTK | GTK 4, WebKitGTK 6.0 version 2.44 or newer, and pkg-config |
@@ -190,6 +192,18 @@ SHA-256 digest of the approved bytes. It checks the file and passes the original
 path to the installed handler for the requested text type. Applications should
 authorize the file before launching the helper.
 
+## Embed a browser in a Linux window
+
+The optional [child view](docs/api.md#optional-linux-child-view) mounts
+WebKit in an empty GTK4 row or column owned by `nil.std.ui`. Import
+`nilwebview.mount` and call `mount-view` with that slot. Poll both event
+queues on the same UI thread. Closing the view releases the slot.
+
+Use a source revision containing the mount module, a framework with the
+`webview.v1.mount` intrinsic, and the [GTK4 provider extension](docs/platform-support.md#dependencies-and-builds).
+The package example above and the portable CI pin predate child views.
+The standard window API remains available on all supported desktops.
+
 ## Test coverage and license
 
 CTest checks shared provider logic and the JavaScript transport. The
@@ -200,4 +214,4 @@ JIT on each desktop. These checks apply to the source revisions under test.
 Original project materials use the [MIT license](LICENSE). Browser engines,
 loaders, and SDKs retain their own licenses and distribution terms.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Support Execute Software](https://ko-fi.com/execsoftware)
+[Contributing](CONTRIBUTING.md) · [Contributors](contributors.md) · [Security](SECURITY.md)

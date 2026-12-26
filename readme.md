@@ -5,6 +5,8 @@ load a page or inline HTML, and exchange JSON messages with JavaScript.
 The Matrix application controls navigation and window lifetime. A native
 provider connects it to the browser engine on each operating system.
 
+[Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
+
 | Desktop | Browser provider | Build requirements |
 | --- | --- | --- |
 | Linux x86-64 | WebKitGTK | GTK 4, WebKitGTK 6.0 version 2.44 or newer, and pkg-config |
@@ -136,4 +138,4 @@ JIT on each desktop. These checks apply to the source revisions under test.
 Original project materials use the [MIT license](LICENSE). Browser engines,
 loaders, and SDKs retain their own licenses and distribution terms.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Support Execute Software](https://ko-fi.com/execsoftware)
+[Contributing](CONTRIBUTING.md) · [Contributors](contributors.md) · [Security](SECURITY.md)

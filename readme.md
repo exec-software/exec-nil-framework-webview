@@ -128,6 +128,18 @@ See the [API contract](docs/api.md) for synchronous JavaScript evaluation,
 event ownership, deadlines, payload limits, and queue capacity. The
 [migration guide](docs/migration.md) maps the older Ny API to this interface.
 
+## Embed a browser in a Linux window
+
+The optional [child view](docs/api.md#optional-linux-child-view) mounts
+WebKit in an empty GTK4 row or column owned by `nil.std.ui`. Import
+`nilwebview.mount` and call `mount-view` with that slot. Poll both event
+queues on the same UI thread. Closing the view releases the slot.
+
+Use a source revision containing the mount module, a framework with the
+`webview.v1.mount` intrinsic, and the [GTK4 provider extension](docs/platform-support.md#dependencies-and-builds).
+The package example above and the portable CI pin predate child views.
+The standard window API remains available on all supported desktops.
+
 ## Test coverage and license
 
 CTest checks shared provider logic and the JavaScript transport. The

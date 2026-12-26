@@ -1,0 +1,19 @@
+@pragma once
+book nilwebview
+read nil.std.core.result
+read nilwebview.types
+read nil.std.ui.types
+
+!!! Optional companion to the portable v1 window operations. The trusted
+!!! provider gets a GTK4 box only after runtime checks on this UI handle.
+note intrinsic "webview.v1.mount"
+wv-mount receives parent as number returns Result of number, text
+
+!!! Reserve an empty row or column until close-window or parent removal.
+!!! Poll for Ready before showing it. The host shows the enclosing window.
+public mount-view receives parent as nil.std.ui.Widget returns Result of nilwebview.Window, text begin paragraph
+    consider wv-mount with parent.handle
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding handle then give Result.Ok holding (build nilwebview.Window with handle being handle)
+    end consider
+end paragraph

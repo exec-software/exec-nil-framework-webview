@@ -28,7 +28,7 @@ route output, cleanup results and unchanged-source hashes.
 
 Each host must verify seven exact framework/provider contracts: 57 runtime
 checks, 28 WebView ABI checks, 40 UI ABI checks, 216 formatted-text checks,
-392 markup checks, 209 shared-provider checks and 36 JavaScript transport
+392 markup checks, 243 shared-provider checks and 36 JavaScript transport
 checks. It then executes four synthetic and four actual browser consumers
 through textual NIL, binary NIL, AOT and JIT. Every real-browser route must pass
 all 17 behavior groups, including navigation policy, messages, dialogs, script
@@ -66,8 +66,12 @@ for browser security updates. The new provider does not link GTK3 or
 `webkit2gtk-4.0`/`webkit2gtk-4.1` as a fallback. Desktop tests need an owned
 display and session bus; absence of a working display is not a successful test.
 
+The pinned framework exercises the portable window and message API.
+Optional GTK desktop modules also need an SDK that implements each imported
+intrinsic. A passing portable browser check does not qualify those extensions.
+
 Optional named X11 screenshots use the XCB Shape, Resource, Composite, and
-Render extensions. Install `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-res0-dev`
+Render extensions. Install `libxcb1-dev`, `libxcb-shape0-dev`, `libxcb-res0-dev`,
 `libxcb-composite0-dev` and `libxcb-render0-dev` to build that capability on Ubuntu 24.04.
 For qualification, run `tests/native/named_screenshot.py` with the rebuilt
 NIL compiler and interpreter, the provider, and a private Xvfb runner.

@@ -16,6 +16,13 @@ cmake --build build/shared --config Release --parallel 2
 ctest --test-dir build/shared -C Release --output-on-failure
 ```
 
+To test the [source package](readme.md#use-the-matrix-source-package), run
+`python3 -B tests/test_package.py --builder "$NIL_SDK/nilbuild"` with a
+package-aware SDK. The test fetches the local repository at **HEAD** into
+a private cache, then builds the message console for the VM and native
+targets with a locked dependency. Commit package changes locally before
+running it. This checks compilation without starting a browser.
+
 For a provider change, also build that provider and run the affected desktop
 checks on its actual OS and architecture. Report the framework revision,
 provider revision, browser runtime version, execution route, assertions and

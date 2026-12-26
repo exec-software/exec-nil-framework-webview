@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 // GTK4 / WebKitGTK 6 only. Message provenance is deliberately unavailable.
 #include "provider_shared.hpp"
+#include "nilwebview/gtk4_v1.h"
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <jsc/jsc.h>
@@ -63,7 +64,15 @@ struct LinuxWindow final : Window {
             webkit_user_content_manager_unregister_script_message_handler(manager, "nilwebview", nullptr);
             webkit_user_content_manager_remove_all_scripts(manager);
         }
-        if (shell) gtk_window_destroy(shell);
+        if (shell) {
+            gtk_window_destroy(shell);
+        } else if (view) {
+            // The host owns the box. Consult the retained child instead of
+            // keeping a pointer that could outlive its parent.
+            auto *widget = GTK_WIDGET(view);
+            auto *parent = gtk_widget_get_parent(widget);
+            if (parent && GTK_IS_BOX(parent)) gtk_box_remove(GTK_BOX(parent), widget);
+        }
         if (script_cancel) { g_object_unref(script_cancel); script_cancel = nullptr; }
         if (view) { g_object_unref(view); view = nullptr; }
         if (shell) { g_object_unref(shell); shell = nullptr; }
@@ -417,24 +426,39 @@ void NILWV_CALL context_destroy(nilwv_context_v1 *context) noexcept {
     delete context;
 }
 
-void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
-                             std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
+// A logical window is either a standalone shell or the sole WebKit child of
+// an existing host slot. Both share the same context, queue and policy.
+void create_view(nilwv_context_v1 *context, const nilwv_text_v1 *title, std::int64_t width,
+                 std::int64_t height, void *parent_box, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
         std::string copied_title;
-        if (!state.read_text(title, copied_title, out)) return;
-        if (width < 1 || height < 1 || width > 16384 || height > 16384) {
-            state.fail(out, NILWV_E_ARGUMENT, "Window dimensions must be between 1 and 16384"); return;
+        if (title) {
+            if (!state.read_text(*title, copied_title, out)) return;
+            if (width < 1 || height < 1 || width > 16384 || height > 16384) {
+                state.fail(out, NILWV_E_ARGUMENT, "Window dimensions must be between 1 and 16384"); return;
+            }
+        } else {
+            // Only the native runtime resolves a live host slot. GTK type
+            // checks apply to trusted objects, never to caller-supplied IDs.
+            if (!parent_box || !GTK_IS_BOX(parent_box)) {
+                state.fail(out, NILWV_E_ARGUMENT, "A mounted WebView requires a GTK4 box"); return;
+            }
+            if (gtk_widget_get_first_child(GTK_WIDGET(parent_box))) {
+                state.fail(out, NILWV_E_BUSY, "The GTK4 WebView slot is occupied"); return;
+            }
         }
         auto window = std::make_shared<LinuxWindow>();
         window->context = context->state;
         if (!state.add_window(window, out)) return;
         try {
             state.remember(window);
-            window->shell = GTK_WINDOW(gtk_window_new());
-            if (!window->shell) throw std::runtime_error("GTK window creation failed");
-            g_object_ref_sink(window->shell);
-            gtk_window_set_title(window->shell, copied_title.c_str());
-            gtk_window_set_default_size(window->shell, static_cast<int>(width), static_cast<int>(height));
+            if (title) {
+                window->shell = GTK_WINDOW(gtk_window_new());
+                if (!window->shell) throw std::runtime_error("GTK window creation failed");
+                g_object_ref_sink(window->shell);
+                gtk_window_set_title(window->shell, copied_title.c_str());
+                gtk_window_set_default_size(window->shell, static_cast<int>(width), static_cast<int>(height));
+            }
             window->manager = webkit_user_content_manager_new();
             if (!window->manager) throw std::runtime_error("WebKit message manager creation failed");
             connect_signal(window->manager, "script-message-received::nilwebview", G_CALLBACK(page_message), window);
@@ -449,8 +473,16 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
                                                        "user-content-manager", window->manager, nullptr));
             if (!window->view) throw std::runtime_error("WebKit view creation failed");
             g_object_ref_sink(window->view);
-            gtk_window_set_child(window->shell, GTK_WIDGET(window->view));
-            connect_signal(window->shell, "close-request", G_CALLBACK(close_requested), window);
+            auto *widget = GTK_WIDGET(window->view);
+            if (window->shell) {
+                gtk_window_set_child(window->shell, widget);
+                connect_signal(window->shell, "close-request", G_CALLBACK(close_requested), window);
+            } else {
+                gtk_widget_set_visible(widget, FALSE);
+                gtk_widget_set_hexpand(widget, TRUE);
+                gtk_widget_set_vexpand(widget, TRUE);
+                gtk_box_append(GTK_BOX(parent_box), widget);
+            }
             connect_signal(window->view, "close", G_CALLBACK(script_close), window);
             connect_signal(window->view, "script-dialog", G_CALLBACK(script_dialog), window);
             connect_signal(window->view, "load-changed", G_CALLBACK(load_changed), window);
@@ -468,9 +500,22 @@ void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
     });
 }
 
+void NILWV_CALL window_create(nilwv_context_v1 *context, nilwv_text_v1 title,
+                             std::int64_t width, std::int64_t height, nilwv_result_v1 *out) noexcept {
+    create_view(context, &title, width, height, nullptr, out);
+}
+
 void NILWV_CALL show(nilwv_context_v1 *context, std::int64_t id, nilwv_result_v1 *out) noexcept {
     invoke(context ? context->state : nullptr, out, [&](LinuxContext &state) {
-        if (auto window = get_window(state, id, out)) { gtk_window_present(window->shell); success(out); }
+        if (auto window = get_window(state, id, out)) {
+            if (window->shell) gtk_window_present(window->shell);
+            else if (gtk_widget_get_parent(GTK_WIDGET(window->view)))
+                gtk_widget_set_visible(GTK_WIDGET(window->view), TRUE);
+            else {
+                state.fail(out, NILWV_E_HANDLE, "The mounted WebView has lost its host slot"); return;
+            }
+            success(out);
+        }
     });
 }
 
@@ -652,4 +697,9 @@ extern "C" NILWV_EXPORT const nilwv_api_v1 *NILWV_CALL
 nilwebview_provider_v1_get_api(std::uint32_t version, std::uint32_t minimum_size) {
     if (version != NILWV_ABI_V1 || minimum_size > sizeof(nilwv_api_v1)) return nullptr;
     return &api;
+}
+
+extern "C" NILWV_EXPORT void NILWV_CALL
+nilwebview_provider_v1_mount_gtk4(nilwv_context_v1 *context, void *parent_box, nilwv_result_v1 *out) {
+    create_view(context, nullptr, 0, 0, parent_box, out);
 }

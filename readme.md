@@ -128,6 +128,70 @@ See the [API contract](docs/api.md) for synchronous JavaScript evaluation,
 event ownership, deadlines, payload limits, and queue capacity. The
 [migration guide](docs/migration.md) maps the older Ny API to this interface.
 
+## Optional Linux desktop features
+
+The Linux provider adds [window controls](docs/api.md#window-state-and-controls),
+[file and folder dialogs](docs/api.md#folder-selection), clipboard operations,
+a desktop tray, [spelling suggestions](docs/api.md#native-spelling-suggestions),
+and [isolated previews](docs/api.md#isolated-loopback-preview). Import the
+companion modules you need. These modules require matching runtime intrinsics
+in your NIL SDK as well as the provider. The portable CI pin covers the base
+API. The package example above pins an earlier revision, so select a commit
+containing the extensions before using them.
+
+A Linux launcher can set `NILWEBVIEW_APP_ID` to a valid reverse-DNS application
+ID before GTK initializes. GTK uses the ID for native window association on X11
+and Wayland. Set it to the basename of the installed `.desktop` file, without
+its extension. Unset and invalid values leave GTK's existing identity intact.
+
+The Linux provider supports an optional software graphics policy. Call
+`nilwebview.graphics::disable-graphics-acceleration` after configuring the
+provider and before creating the first window to disable WebKit hardware
+acceleration and WebGL for all views in that context, including isolated
+previews. Providers without this optional extension return an error.
+
+### Inspect an isolated preview
+
+With the WebKitGTK web-process extension development files installed, the Linux
+build can inspect the rendered text and console diagnostics of its currently
+visible isolated Preview. Install `preview-inspection/libnilwebview-preview-inspection.so`
+beside the provider. Only the Preview's isolated WebKit context loads it. The
+Matrix Preview API returns a bounded observation through a window-owned ticket.
+
+### Capture an approved window
+
+The optional Matrix `nilwebview.screenshot` API can request one window from an
+X11 desktop through the system chooser. It requires a mapped native parent
+and a Screenshot v3 portal advertising the Window target. The caller asks
+for explicit per-call approval before beginning. The desktop chooses the
+window. The provider transfers a metadata-free PNG in bounded Base64 chunks
+and releases the request when its native parent is hidden or closed.
+[Screenshot portal reference](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html)
+
+The optional Matrix `nilwebview.named_screenshot` API prepares one visible,
+case-insensitive title match on a local X11 desktop. Keep its title and
+one-use ticket in the trusted native approval flow. Prepare reads no pixels.
+After the user approves that exact ticket, the provider rechecks window
+identity, stacking, and ownership before returning a metadata-free PNG. It
+requires an EWMH window manager and refuses composited, obscured, clipped,
+or unsupported-visual windows. Native X11 clients share trust in
+the server and window manager. Window titles do not authenticate a process.
+
+Native hosts can also verify whether the prepared target is one of the
+context’s live X11 surfaces. The owned-only begin operation verifies that
+identity again before capture. For an owned 32-bit GTK window, the provider
+requires an appropriate Render visual and opaque pixels. It reads the exact
+client drawable even when the window manager’s immediate frame is redirected.
+
+### Open a local text file
+
+The Linux build also produces `build/native/nilwebview-open-text`. An application
+can run it from a verified working directory with that directory’s absolute
+path, a single local filename, `text/plain` or `text/markdown`, and the
+SHA-256 digest of the approved bytes. It checks the file and passes the original
+path to the installed handler for the requested text type. Applications should
+authorize the file before launching the helper.
+
 ## Embed a browser in a Linux window
 
 The optional [child view](docs/api.md#optional-linux-child-view) mounts

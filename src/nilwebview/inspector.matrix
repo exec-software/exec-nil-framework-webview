@@ -1,0 +1,18 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+@intrinsic("webview.v1.configure_inspector")
+wv-configure-inspector receives handle as number, mode as number, address as text returns Result of number, text
+
+!!! Install native inspector keys for one trusted document before presenting
+!!! its window. Providers may report that local inspection is unavailable.
+public configure-inspector-shortcuts receives surface as Window, address as text, dock-keys as boolean returns Result of boolean, text begin paragraph
+    value mode is when dock-keys give 1 otherwise give 0 end when
+    consider wv-configure-inspector with surface.handle, mode, address
+        when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

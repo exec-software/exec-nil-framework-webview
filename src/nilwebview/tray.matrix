@@ -1,0 +1,29 @@
+book nilwebview.tray
+
+read everything from nil.std.core
+read Window from nilwebview
+
+note intrinsic "webview.v1.tray"
+wv-tray receives surface as number, command as number, argument as text returns Result of number, text
+
+!!! The first menu label handles primary activation. Labels use one LF between rows.
+!!! An empty label inserts a separator. Availability is observed after polling the window.
+public create-tray receives surface as Window, title as text, icon-png-base64 as text, labels as text returns Result of number, text begin paragraph
+    give wv-tray with surface.handle, 0, (title plus newline plus icon-png-base64 plus newline plus labels)
+end paragraph
+
+public tray-available receives surface as Window returns Result of boolean, text begin paragraph
+    consider wv-tray with surface.handle, 1, ""
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding ready then give Result.Ok holding (ready equals 1)
+    end consider
+end paragraph
+
+!!! Returns the one-based row index, or zero while no action is queued.
+public take-tray-action receives surface as Window returns Result of number, text begin paragraph
+    give wv-tray with surface.handle, 2, ""
+end paragraph
+
+public destroy-tray receives surface as Window returns Result of number, text begin paragraph
+    give wv-tray with surface.handle, 3, ""
+end paragraph

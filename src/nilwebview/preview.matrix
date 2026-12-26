@@ -1,0 +1,70 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+note intrinsic "webview.v1.preview"
+wv-preview receives handle as number, command as number, argument as text returns Result of text, text
+
+public open-preview receives owner as Window, address as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 1, address
+end paragraph
+
+public layout-preview receives owner as Window, bounds as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 2, bounds
+end paragraph
+
+public preview-back receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 3, ""
+end paragraph
+
+public preview-forward receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 4, ""
+end paragraph
+
+public reload-preview receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 5, ""
+end paragraph
+
+public close-preview receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 6, ""
+end paragraph
+
+public preview-state receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 7, ""
+end paragraph
+
+!!! Capture the visible pixels of this window's mapped isolated Preview only.
+!!! The ticket names this view's finite asynchronous snapshot.
+public begin-preview-snapshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 8, ""
+end paragraph
+
+!!! Returns JSON with status pending, or ready with width, height and PNG bytes.
+public poll-preview-snapshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 9, ticket
+end paragraph
+
+!!! Each independently encoded Base64 slice holds at most 196,608 PNG bytes.
+public read-preview-snapshot-chunk receives owner as Window, ticket as text, offset as number returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 10, (ticket plus ":" plus (offset becomes text))
+end paragraph
+
+public cancel-preview-snapshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 11, ticket
+end paragraph
+
+!!! A fixed read of the active mapped Preview. The isolated WebKit context
+!!! supplies rendered text and its bounded console diagnostics when available.
+public begin-preview-inspection receives owner as Window returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 12, ""
+end paragraph
+
+public poll-preview-inspection receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 13, ticket
+end paragraph
+
+public cancel-preview-inspection receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-preview with owner.handle, 14, ticket
+end paragraph

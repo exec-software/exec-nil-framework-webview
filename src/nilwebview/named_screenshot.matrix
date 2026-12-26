@@ -1,0 +1,51 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+note intrinsic "webview.v1.named_screenshot"
+wv-named-screenshot receives handle as number, command as number, argument as text returns Result of text, text
+
+!!! Select one visible matching X11 window for trusted native human approval.
+!!! Returns JSON with only ticket and title. Keep both in the native approval
+!!! flow. No pixels have been captured and the title is private to the user.
+public prepare-named-window-screenshot receives owner as Window, query as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 1, query
+end paragraph
+
+!!! The fresh human approval must refer to this exact one-use ticket.
+public begin-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 2, ticket
+end paragraph
+
+!!! Returns ready with width, height and PNG size as JSON when captured.
+public poll-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 3, ticket
+end paragraph
+
+!!! Returns up to 196,608 bytes of PNG in one independent Base64 slice.
+public read-named-window-screenshot-chunk receives owner as Window, ticket as text, offset as number returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 4, (ticket plus ":" plus (offset becomes text))
+end paragraph
+
+public cancel-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 5, ticket
+end paragraph
+
+!!! Checks whether the owned window can enter the local X11 selection flow.
+!!! The provider does not read window titles or take pixels during this probe.
+public probe-named-window-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 6, ""
+end paragraph
+
+!!! Host-only check for the exact selected window in this provider context.
+!!! Ownership does not authorize a workspace write or bypass app policy.
+public check-owned-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 7, ticket
+end paragraph
+
+!!! Consumes the prepared ticket only for a currently registered native window.
+public begin-owned-named-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-named-screenshot with owner.handle, 8, ticket
+end paragraph

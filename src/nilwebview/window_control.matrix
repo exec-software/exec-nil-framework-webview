@@ -1,0 +1,154 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+public WindowStatus begin record
+    field minimized as boolean
+    field maximized as boolean
+    field fullscreen as boolean
+    field always-on-top as boolean
+    field always-on-top-supported as boolean
+    field decorated as boolean
+end record
+
+note intrinsic "webview.v1.window_control"
+wv-window-control receives surface as number, command as number returns Result of number, text
+
+note intrinsic "webview.v1.configure_modal"
+wv-configure-modal receives child as number, parent as number returns Result of number, text
+
+!!! Reports observed state. Keep polling events after requesting a change.
+public window-state receives surface as Window returns Result of WindowStatus, text begin paragraph
+    consider wv-window-control with surface.handle, 0
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding flags then give Result.Ok holding (build nilwebview.WindowStatus with
+            minimized being ((flags remainder 2) equals 1),
+            maximized being (((flags over 2) remainder 2) equals 1),
+            fullscreen being (((flags over 4) remainder 2) equals 1),
+            always-on-top being (((flags over 8) remainder 2) equals 1),
+            always-on-top-supported being (((flags over 16) remainder 2) equals 1),
+            decorated being (((flags over 32) remainder 2) equals 1))
+    end consider
+end paragraph
+
+!!! Zero means unmapped or minimized. A positive generation belongs to this native presentation.
+!!! An older provider can reject this optional query while ordinary controls continue to work.
+public window-presentation-generation receives surface as Window returns Result of number, text begin paragraph
+    give wv-window-control with surface.handle, 19
+end paragraph
+
+window-control-accepted receives surface as Window, command as number returns Result of boolean, text begin paragraph
+    consider wv-window-control with surface.handle, command
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding status then give Result.Ok holding (status equals 1)
+    end consider
+end paragraph
+
+!!! Reports whether the current native display supports client chrome without changing the window.
+public client-chrome-supported receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 20
+end paragraph
+
+public minimize-window receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 1
+end paragraph
+
+public hide-window receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 10
+end paragraph
+
+public set-window-resizable receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 12 otherwise give 11 end when)
+end paragraph
+
+!!! An alpha background needs a compositing display. An unavailable native feature returns an error.
+public set-window-transparent receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 13 otherwise give 14 end when)
+end paragraph
+
+public set-window-taskbar-visible receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 16 otherwise give 15 end when)
+end paragraph
+
+public show-window-inactive receives surface as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, 17
+end paragraph
+
+public set-window-maximized receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 2 otherwise give 3 end when)
+end paragraph
+
+public set-window-fullscreen receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 4 otherwise give 5 end when)
+end paragraph
+
+!!! Requires a visible window and a window manager that supports the control.
+public set-window-always-on-top receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 6 otherwise give 7 end when)
+end paragraph
+
+!!! Apply before showing the window when an application draws its own frame.
+public set-window-decorated receives surface as Window, enabled as boolean returns Result of boolean, text begin paragraph
+    give window-control-accepted with surface, (when enabled give 8 otherwise give 9 end when)
+end paragraph
+
+!!! Bind a fixed-size modal child to its parent before showing it.
+public configure-modal-window receives child as Window, parent as Window returns Result of boolean, text begin paragraph
+    consider wv-configure-modal with child.handle, parent.handle
+        when Result.Error holding failure then give Result.Error holding failure
+        when Result.Ok holding status then give Result.Ok holding (status equals 1)
+    end consider
+end paragraph
+
+!!! Call after configuring a modal child and before showing it. A provider-issued
+!!! hide or minimize on the owner first disposes the child view. Poll CloseRequested
+!!! and close the child's handle. An early native owner-minimized notification
+!!! can dispose live captures too. Otherwise immediate microphone revocation applies.
+public close-modal-on-owner-hide receives child as Window returns Result of boolean, text begin paragraph
+    give window-control-accepted with child, 18
+end paragraph
+
+@intrinsic("webview.v1.configure_chrome")
+wv-configure-chrome receives handle as number, address as text returns Result of number, text
+
+public configure-client-chrome receives surface as Window, address as text returns Result of boolean, text begin paragraph
+    consider wv-configure-chrome with surface.handle, address
+        when Result.Ok holding accepted then give nil.std.core::Result.Ok holding (accepted equals 1)
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph
+
+@intrinsic("webview.v1.window_bounds")
+wv-window-bounds receives handle as number, x as number, y as number, width as number, height as number returns Result of text, text
+
+@intrinsic("webview.v1.set_minimum_window_size")
+wv-minimum-window-size receives handle as number, width as number, height as number returns Result of number, text
+
+!!! Set the native minimum logical client size. Zero clears its axis.
+!!! Older providers can return unsupported and continue showing the window.
+public set-minimum-window-size receives surface as Window, width as number, height as number returns Result of boolean, text begin paragraph
+    consider wv-minimum-window-size with surface.handle, width, height
+        when Result.Ok holding status then give Result.Ok holding (status equals 1)
+        when Result.Error holding failure then give Result.Error holding failure
+    end consider
+end paragraph
+
+!!! Read native screen coordinates and client size as JSON.
+public window-bounds receives surface as Window returns Result of text, text begin paragraph
+    give wv-window-bounds with surface.handle, 0, 0, 0, 0
+end paragraph
+
+!!! Read the available monitor rectangle in logical screen coordinates, including before presentation.
+public window-work-area receives surface as Window returns Result of text, text begin paragraph
+    give wv-window-bounds with surface.handle, 0, 0, -1, -1
+end paragraph
+
+!!! Request a screen rectangle for a shown window. Observe it after polling.
+public position-window receives surface as Window, x as number, y as number, width as number, height as number returns Result of boolean, text begin paragraph
+    consider wv-window-bounds with surface.handle, x, y, width, height
+        when Result.Ok holding status then give nil.std.core::Result.Ok holding yes
+        when Result.Error holding failure then give nil.std.core::Result.Error holding failure
+    end consider
+end paragraph

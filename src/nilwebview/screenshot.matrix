@@ -1,0 +1,44 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+note intrinsic "webview.v1.screenshot"
+wv-screenshot receives handle as number, command as number, argument as text returns Result of text, text
+
+!!! Reports pending, available or unavailable. This only queries portal capabilities.
+public probe-window-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 1, ""
+end paragraph
+
+!!! Requires a fresh human approval from the native application. The OS chooses
+!!! the exact window interactively. Returns an owner-scoped transient ticket.
+public begin-window-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 2, ""
+end paragraph
+
+!!! Report whether the owned native window can request the portal's Screen target.
+public probe-screen-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 1, "screen"
+end paragraph
+
+!!! Requires fresh human approval for the entire screen. The system portal
+!!! controls selection and returns the same kind of owner-scoped ticket.
+public begin-screen-screenshot receives owner as Window returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 2, "screen"
+end paragraph
+
+!!! Returns pending, cancelled, or ready with width, height and PNG size as JSON.
+public poll-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 3, ticket
+end paragraph
+
+!!! Returns up to 196,608 bytes of PNG in one independent Base64 slice.
+public read-window-screenshot-chunk receives owner as Window, ticket as text, offset as number returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 4, (ticket plus ":" plus (offset becomes text))
+end paragraph
+
+public cancel-window-screenshot receives owner as Window, ticket as text returns Result of text, text begin paragraph
+    give wv-screenshot with owner.handle, 5, ticket
+end paragraph

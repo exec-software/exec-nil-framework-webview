@@ -21,6 +21,10 @@ std::int64_t handle() noexcept {
 Event event_for(const std::shared_ptr<Window> &window, std::int64_t kind) {
     Event event; event.window = window->id; event.kind = kind; return event;
 }
+
+bool selection_operation(Operation kind) noexcept {
+    return kind == Operation::folder_selection || kind == Operation::file_selection;
+}
 } // namespace
 
 bool utf8(const std::string &text) noexcept { return json_v1::valid_utf8(text); }
@@ -177,7 +181,8 @@ std::int64_t Context::start(const std::shared_ptr<Window> &window, Operation kin
     const auto id = handle();
     if (!id || kind == Operation::none) { fail(out, NILWV_E_LIMIT, "WebView operation cannot be started"); return 0; }
     window->operation = id; window->operation_kind = kind;
-    window->deadline = Clock::now() + std::chrono::milliseconds(NILWV_OPERATION_TIMEOUT_MS);
+    window->deadline = Clock::now() + std::chrono::milliseconds(selection_operation(kind) ?
+        NILWV_FOLDER_SELECTION_TIMEOUT_MS : NILWV_OPERATION_TIMEOUT_MS);
     success(out, id); return id;
 }
 void Context::reject(const std::shared_ptr<Window> &window, std::int64_t id, nilwv_result_v1 *out, const std::string &detail) {
@@ -231,6 +236,31 @@ void Context::script_finished(const std::shared_ptr<Window> &window, std::int64_
     if (event.value_kind == NILWV_VALUE_JSON) event.payload_json = encoded.substr(2);
     enqueue(std::move(event));
 }
+void Context::selection_finished(const std::shared_ptr<Window> &window, std::int64_t id,
+                                        const std::string &path) {
+    const auto kind = window->operation_kind;
+    if (!selection_operation(kind) || !matches(window, id, kind)) return;
+    auto payload = path.empty() ? std::string("null") : json_string(path);
+    if (payload.size() > NILWV_MAX_TEXT_BYTES) {
+        selection_failed(window, id, "Selected path exceeds the payload limit", NILWV_FAILURE_PAYLOAD_LIMIT);
+        return;
+    }
+    window->operation = 0; window->operation_kind = Operation::none;
+    auto event = event_for(window, kind == Operation::file_selection ?
+        NILWV_EVENT_FILE_SELECTION_COMPLETED : NILWV_EVENT_FOLDER_SELECTION_COMPLETED);
+    event.operation = id; event.value_kind = NILWV_VALUE_JSON; event.payload_json = std::move(payload);
+    enqueue(std::move(event));
+}
+void Context::selection_failed(const std::shared_ptr<Window> &window, std::int64_t id,
+                                      const std::string &detail, std::int64_t failure) {
+    const auto kind = window->operation_kind;
+    if (!selection_operation(kind) || !matches(window, id, kind)) return;
+    window->operation = 0; window->operation_kind = Operation::none;
+    auto event = event_for(window, kind == Operation::file_selection ?
+        NILWV_EVENT_FILE_SELECTION_FAILED : NILWV_EVENT_FOLDER_SELECTION_FAILED);
+    event.operation = id; event.failure_kind = failure; event.detail = detail;
+    enqueue(std::move(event));
+}
 void Context::message(const std::shared_ptr<Window> &window, const std::string &json, Provenance source) {
     if (!live(window) || window->failed) return;
     if (!json_valid(json)) { provider_failed(window, "WebView page message is not bounded valid JSON"); return; }
@@ -250,6 +280,7 @@ void Context::provider_failed(const std::shared_ptr<Window> &window, const std::
     if (!window->ready) { initialization_failed(window, detail); return; }
     if (window->operation_kind == Operation::script) script_failed(window, window->operation, detail, NILWV_FAILURE_NATIVE);
     else if (window->operation_kind == Operation::navigation) navigation_finished(window, window->operation, false, "", detail);
+    else if (selection_operation(window->operation_kind)) selection_failed(window, window->operation, detail);
     window->failed = true;
     auto event = event_for(window, NILWV_EVENT_PROVIDER_FAILED);
     event.failure_kind = NILWV_FAILURE_NATIVE; event.detail = detail; enqueue(std::move(event));
@@ -264,6 +295,10 @@ void Context::expire_operations() {
     for (const auto &entry : windows_) {
         const auto &window = entry.second;
         if (window->closed || window->failed || now < window->deadline || (window->ready && !window->operation)) continue;
+        if (selection_operation(window->operation_kind)) {
+            selection_failed(window, window->operation, "Native selection timed out", NILWV_FAILURE_TIMEOUT);
+            continue;
+        }
         auto event = event_for(window, !window->ready ? NILWV_EVENT_INITIALIZATION_FAILED :
             window->operation_kind == Operation::script ? NILWV_EVENT_SCRIPT_FAILED : NILWV_EVENT_NAVIGATION_FAILED);
         event.operation = window->operation; event.failure_kind = NILWV_FAILURE_TIMEOUT;

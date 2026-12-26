@@ -1,0 +1,193 @@
+book tests.preview_snapshot
+
+read everything from nil.std.core
+read everything from nil.std.nildata
+read nil.std.datetime
+read nil.std.io
+read nil.std.security
+read nil.std.system
+read nil.std.testing
+read nil.std.threading
+read nilwebview
+read nilwebview.preview
+read nilwebview.window_control
+
+constant viewport as text is "[95,70,560,395]"
+constant chunk-size as number is 196608
+
+event-of receives owner as Window, wanted as text returns Event begin paragraph
+    repeat for step from 0 to 1400
+        value incoming is require-ok of PendingEvent, text with (poll-event with owner), "poll owned window"
+        when incoming.is-some with nothing then
+            value notice is incoming.unwrap with nothing
+            consider notice.kind
+                when EventKind.Ready then begin block
+                    when wanted equals "ready" then give notice end when
+                end block
+                when EventKind.NavigationCompleted then begin block
+                    when wanted equals "navigated" then give notice end when
+                end block
+                when EventKind.InitializationFailed then evaluate panic with notice.detail
+                when EventKind.ProviderFailed then evaluate panic with notice.detail
+                when EventKind.NavigationFailed then evaluate panic with notice.detail
+                when _ then expect yes
+            end consider
+        end when
+        evaluate nil.std.threading::sleep-ms with 8
+    end repeat
+    evaluate panic with ("expected owned window event " plus wanted)
+end paragraph
+
+make-owner receives title as text, address as text returns Window begin paragraph
+    value owner is require-ok of Window, text with (create-window with title, 810, 566), "create owner"
+    evaluate event-of with owner, "ready"
+    expect require-ok of boolean, text with (show-window with owner), "show owner"
+    value navigation is require-ok of Operation, text with (navigate with owner, address), "navigate owner"
+    value completed is event-of with owner, "navigated"
+    expect (completed.operation.unwrap with nothing).id equals navigation.id
+    give owner
+end paragraph
+
+json-field receives object as `Value`, label as text returns `Value` begin paragraph
+    value found is (object-get with object, label).unwrap with nothing
+    give found.unwrap with nothing
+end paragraph
+
+settle-page receives owner as Window, title as text begin paragraph
+    repeat for step from 0 to 1350
+        evaluate poll-event with owner
+        value json is (preview-state with owner).unwrap with nothing
+        value state is (from-json with json).unwrap with nothing
+        value name is (text-value with (json-field with state, "title")).unwrap with nothing
+        value loading is (bool-value with (json-field with state, "loading")).unwrap with nothing
+        when name equals title and not loading then
+            repeat for frame from 0 to 12
+                evaluate poll-event with owner
+                evaluate nil.std.threading::sleep-ms with 8
+            end repeat
+            give nothing
+        end when
+        evaluate nil.std.threading::sleep-ms with 8
+    end repeat
+    evaluate panic with ("Preview did not load " plus title)
+end paragraph
+
+open-fixture-page receives owner as Window, address as text, name as text begin paragraph
+    evaluate require-ok of text, text with (open-preview with owner, (address plus "/" plus name)), "open isolated preview"
+    evaluate require-ok of text, text with (layout-preview with owner, viewport), "layout isolated preview"
+    evaluate settle-page with owner, ("Snapshot Preview " plus name)
+end paragraph
+
+ready-snapshot receives owner as Window, ticket as text returns `Value` begin paragraph
+    repeat for step from 0 to 1000
+        evaluate poll-event with owner
+        value wire is require-ok of text, text with (poll-preview-snapshot with owner, ticket), "poll owned snapshot"
+        value parsed is (from-json with wire).unwrap with nothing
+        value status is (text-value with (json-field with parsed, "status")).unwrap with nothing
+        when status equals "ready" then give parsed end when
+        expect status equals "pending"
+        evaluate nil.std.threading::sleep-ms with 8
+    end repeat
+    evaluate panic with "snapshot did not complete"
+end paragraph
+
+expect-stale receives owner as Window, ticket as text begin paragraph
+    expect (poll-preview-snapshot with owner, ticket).is-error with nothing
+    expect (read-preview-snapshot-chunk with owner, ticket, 0).is-error with nothing
+    expect (cancel-preview-snapshot with owner, ticket).is-error with nothing
+end paragraph
+
+write-snapshot receives owner as Window, ticket as text, folder as text, name as text begin paragraph
+    value status is ready-snapshot with owner, ticket
+    value width is (as-i64 with (json-field with status, "width")).unwrap with nothing
+    value height is (as-i64 with (json-field with status, "height")).unwrap with nothing
+    value bytes is (as-i64 with (json-field with status, "bytes")).unwrap with nothing
+    expect width equals 560 and height equals 395
+    expect bytes is greater than chunk-size and bytes is less than 20971520
+    variable offset as number is 0
+    repeat while offset is less than bytes
+        value wire is require-ok of text, text with (read-preview-snapshot-chunk with owner, ticket, offset), "read isolated PNG slice"
+        value chunk is (nil.std.security::decode-base64-bytes with wire).unwrap with nothing
+        value amount is the length of chunk
+        expect amount is greater than 0 and amount is at most chunk-size
+        expect amount equals chunk-size or offset plus amount equals bytes
+        value destination is folder plus "/" plus name plus "." plus (offset becomes text)
+        expect (nil.std.io::write-bytes-atomic with destination, chunk, no).unwrap with nothing
+        set offset to offset plus amount
+    end repeat
+    expect offset equals bytes
+    expect (read-preview-snapshot-chunk with owner, ticket, bytes).is-error with nothing
+    say name plus " " plus (width becomes text) plus " " plus (height becomes text) plus " " plus (bytes becomes text)
+end paragraph
+
+exercise receives main-url as text, preview-url as text, folder as text, mode as text begin paragraph
+    value owner is make-owner with "Synthetic snapshot owner", main-url
+    expect (begin-preview-snapshot with owner).is-error with nothing
+    evaluate open-fixture-page with owner, preview-url, "a"
+    when mode equals "older" then
+        expect (begin-preview-snapshot with owner).is-error with nothing
+        evaluate require-ok of text, text with (reload-preview with owner), "legacy Preview navigation survives"
+        evaluate settle-page with owner, "Snapshot Preview a"
+        evaluate close-window with owner
+        give nothing
+    end when
+    when mode equals "expiry" then
+        value before is require-ok of text, text with (begin-preview-snapshot with owner), "begin finite snapshot"
+        evaluate ready-snapshot with owner, before
+        value deadline is (nil.std.datetime::monotonic-milliseconds with nothing) plus 11000
+        repeat while (nil.std.datetime::monotonic-milliseconds with nothing) is less than deadline
+            evaluate poll-event with owner
+            when (poll-preview-snapshot with owner, before).is-error with nothing then stop repeating end when
+            evaluate nil.std.threading::sleep-ms with 30
+        end repeat
+        evaluate expect-stale with owner, before
+        value next is require-ok of text, text with (begin-preview-snapshot with owner), "capacity returns after expiry"
+        expect next does not equal before
+        evaluate require-ok of text, text with (cancel-preview-snapshot with owner, next), "cancel pending capture"
+        evaluate expect-stale with owner, next
+        evaluate close-window with owner
+        give nothing
+    end when
+    value other is make-owner with "Synthetic unrelated owner", main-url
+    evaluate open-fixture-page with other, preview-url, "b"
+    value first is require-ok of text, text with (begin-preview-snapshot with owner), "begin owned preview snapshot"
+    expect (begin-preview-snapshot with owner).is-error with nothing
+    expect (read-preview-snapshot-chunk with owner, first, 0).is-error with nothing
+    value second is require-ok of text, text with (begin-preview-snapshot with other), "begin unrelated preview snapshot"
+    expect first does not equal second
+    evaluate expect-stale with other, first
+    evaluate expect-stale with owner, second
+    evaluate write-snapshot with owner, first, folder, "a"
+    evaluate write-snapshot with other, second, folder, "b"
+    evaluate require-ok of text, text with (cancel-preview-snapshot with other, second), "release completed unrelated snapshot"
+    evaluate expect-stale with other, second
+    evaluate require-ok of text, text with (layout-preview with owner, viewport), "identical layout preserves ticket"
+    expect (poll-preview-snapshot with owner, first).is-ok with nothing
+    evaluate require-ok of text, text with (layout-preview with owner, "[100,80,550,385]"), "layout change revokes ticket"
+    evaluate expect-stale with owner, first
+    evaluate open-fixture-page with owner, preview-url, "b"
+    value navigating is require-ok of text, text with (begin-preview-snapshot with owner), "begin snapshot before navigation"
+    evaluate open-fixture-page with owner, preview-url, "a"
+    evaluate expect-stale with owner, navigating
+    value hiding is require-ok of text, text with (begin-preview-snapshot with owner), "begin snapshot before hide"
+    evaluate require-ok of boolean, text with (hide-window with owner), "hide native owner"
+    expect (begin-preview-snapshot with owner).is-error with nothing
+    evaluate expect-stale with owner, hiding
+    value pending is require-ok of text, text with (begin-preview-snapshot with other), "begin before owner close"
+    evaluate require-ok of boolean, text with (close-window with other), "dispose snapshot owner"
+    evaluate expect-stale with other, pending
+    expect (begin-preview-snapshot with other).is-error with nothing
+    evaluate require-ok of boolean, text with (close-window with owner), "dispose retained window"
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value main-url is nil.std.system::arg with 1
+    value preview-url is nil.std.system::arg with 2
+    value folder is nil.std.system::arg with 3
+    value mode is nil.std.system::arg with 4
+    evaluate require-ok of Capabilities, text with (configure with provider), "configure native provider"
+    evaluate exercise with main-url, preview-url, folder, mode
+    say "Owned Preview snapshot contract passed."
+    give 0
+end paragraph

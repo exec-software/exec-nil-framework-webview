@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Execute Software. SPDX-License-Identifier: MIT
 #include "nilwebview/provider_v1.h"
 #include "nilwebview/gtk4_v1.h"
+#include "nilwebview/window_control_v1.h"
+#include "nilwebview/preview_v1.h"
+#include <dlfcn.h>
 #include <gtk/gtk.h>
 #include <webkit/webkit.h>
 #include <cstdio>
@@ -62,16 +65,20 @@ int main() {
     api->show(context, id, &result);
     check(result.code == NILWV_E_NOT_READY && !gtk_widget_get_visible(child), "show before Ready");
 
-    wait_for([&] {
-        api->poll(context, id, &result);
-        check(!result.code, "poll");
-        return result.number != 0;
-    }, "readiness timeout");
-    const auto event = result.number;
-    api->event_number(context, event, {"kind", 4}, &result);
-    check(!result.code && result.number == NILWV_EVENT_READY, "Ready event");
-    api->release_event(context, event, &result);
-    check(!result.code && !gtk_widget_get_visible(child), "hidden until show");
+    const auto expect_ready = [&](int64_t window) {
+        wait_for([&] {
+            api->poll(context, window, &result);
+            check(!result.code, "poll");
+            return result.number != 0;
+        }, "readiness timeout");
+        const auto event = result.number;
+        api->event_number(context, event, {"kind", 4}, &result);
+        check(!result.code && result.number == NILWV_EVENT_READY, "Ready event");
+        api->release_event(context, event, &result);
+        check(!result.code, "release Ready event");
+    };
+    expect_ready(id);
+    check(!gtk_widget_get_visible(child), "hidden until show");
     api->show(context, id, &result);
     check(!result.code && gtk_widget_get_visible(child), "show");
     const auto fills_slot = [&] {
@@ -81,6 +88,21 @@ int main() {
     };
     wait_for(fills_slot, "initial allocation");
     check(g_list_model_get_n_items(tops) == count, "no new toplevel");
+
+    // The UI owns the enclosing shell. A child must neither hide the
+    // host nor attach a preview to its content.
+    auto control = reinterpret_cast<nilwv_window_control_v1_fn>(
+        dlsym(RTLD_DEFAULT, NILWV_WINDOW_CONTROL_V1_SYMBOL));
+    auto preview = reinterpret_cast<nilwv_preview_v1_fn>(
+        dlsym(RTLD_DEFAULT, NILWV_PREVIEW_V1_SYMBOL));
+    check(control && preview, "desktop extension exports");
+    control(context, id, NILWV_WINDOW_HIDE, &result);
+    check(result.code == NILWV_E_UNAVAILABLE && gtk_widget_get_visible(GTK_WIDGET(host)) &&
+          fills_slot(), "mounted window control preserves host");
+    preview(context, id, NILWV_PREVIEW_STATE, {}, &result);
+    check(result.code == NILWV_E_UNAVAILABLE && gtk_widget_get_first_child(slot) == child &&
+          !gtk_widget_get_next_sibling(child), "mounted preview preserves slot");
+
     gtk_widget_set_size_request(slot, 720, 480);
     wait_for([&] { return fills_slot() && gtk_widget_get_width(child) >= 720 &&
                           gtk_widget_get_height(child) >= 480; }, "resize");
@@ -102,6 +124,9 @@ int main() {
     const auto standalone = result.number;
     check(!result.code && standalone > 0 && g_list_model_get_n_items(tops) == count + 1 &&
           !gtk_widget_get_first_child(slot), "standalone window");
+    expect_ready(standalone);
+    control(context, standalone, NILWV_WINDOW_QUERY_STATE, &result);
+    check(!result.code, "standalone window control");
     api->close(context, standalone, &result);
     check(!result.code && g_list_model_get_n_items(tops) == count, "standalone close");
 

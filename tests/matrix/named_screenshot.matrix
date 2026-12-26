@@ -1,0 +1,118 @@
+book tests.named_screenshot
+
+read everything from nil.std.core
+read everything from nil.std.nildata
+read nil.std.io
+read nil.std.system
+read nil.std.testing
+read nil.std.threading
+read nilwebview
+read nilwebview.named_screenshot
+read nilwebview.screenshot
+read nilwebview.window_control
+
+await-ready receives owner as Window begin paragraph
+    repeat for tick from 0 to 600
+        value incoming is require-ok of PendingEvent, text with (poll-event with owner), "poll before show"
+        when incoming.is-some with nothing then
+            value event is incoming.unwrap with nothing
+            consider event.kind
+                when EventKind.Ready then give nothing
+                when EventKind.InitializationFailed then evaluate panic with event.detail
+                when EventKind.ProviderFailed then evaluate panic with event.detail
+                when _ then expect yes
+            end consider
+        end when
+        evaluate sleep-ms with 7
+    end repeat
+    evaluate panic with "fixture owner failed to initialize"
+end paragraph
+
+settle receives owner as Window, ticks as number begin paragraph
+    repeat for n from 0 to ticks
+        value incoming is require-ok of PendingEvent, text with (poll-event with owner), "poll"
+        when incoming.is-some with nothing then
+            value event is incoming.unwrap with nothing
+            consider event.kind
+                when EventKind.InitializationFailed then evaluate panic with event.detail
+                when EventKind.ProviderFailed then evaluate panic with event.detail
+                when _ then expect yes
+            end consider
+        end when
+        evaluate sleep-ms with 7
+    end repeat
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value mode is nil.std.system::arg with 1
+    value query is nil.std.system::arg with 2
+    value checkpoint is nil.std.system::arg with 3
+    value control is nil.std.system::arg with 4
+    evaluate require-ok of Capabilities, text with (configure with provider), "configure provider"
+    value owner is require-ok of Window, text with (create-window with "Private approval fixture", 400, 250), "create owner"
+    evaluate await-ready with owner
+    expect require-ok of boolean, text with (show-window with owner), "show owner"
+    evaluate settle with owner, 25
+    value support is require-ok of text, text with (probe-named-window-screenshot with owner), "named capability"
+    when mode does not equal "refuse" then expect support equals "available" end when
+    say support
+    value prepared is prepare-named-window-screenshot with owner, query
+    when prepared.is-error with nothing then
+        say prepared.unwrap-error with nothing
+        expect mode equals "refuse"
+        evaluate close-window with owner
+        give 0
+    end when
+    expect mode does not equal "refuse"
+    value envelope is prepared.unwrap with nothing
+    value document is require-ok of `Value`, text with (from-json with envelope), "parse exact selection"
+    value member is (object-get with document, "ticket").unwrap with nothing
+    value ticket is require-ok of text, text with (text-value with (member.unwrap with nothing)), "read selection ticket"
+    expect (require-ok of text, text with (check-owned-named-window-screenshot with owner, ticket), "verify external fixture ownership") equals "external"
+    expect (poll-named-window-screenshot with owner, ticket).is-error with nothing
+    expect (read-named-window-screenshot-chunk with owner, ticket, 0).is-error with nothing
+    expect (begin-named-window-screenshot with owner, "1").is-error with nothing
+    expect (poll-window-screenshot with owner, ticket).is-error with nothing
+    expect require-ok of boolean, text with (nil.std.io::write_text with checkpoint, envelope), "mark selection"
+    repeat for n from 0 to 650
+        when ((nil.std.io::read_text with control).unwrap-or with "") equals "approve" then stop repeating end when
+        evaluate settle with owner, 1
+    end repeat
+    expect ((nil.std.io::read_text with control).unwrap-or with "") equals "approve"
+    when mode equals "hide-owner" then
+        expect require-ok of boolean, text with (hide-window with owner), "hide approval owner"
+        evaluate settle with owner, 12
+        expect require-ok of boolean, text with (show-window with owner), "remap approval owner"
+        evaluate settle with owner, 12
+    end when
+    when mode equals "wrong-owner" then
+        value other is require-ok of Window, text with (create-window with "Separate fixture owner", 320, 200), "new owner"
+        evaluate await-ready with other
+        expect require-ok of boolean, text with (show-window with other), "show second owner"
+        evaluate settle with other, 25
+        expect (begin-named-window-screenshot with other, ticket).is-error with nothing
+        expect (cancel-named-window-screenshot with other, ticket).is-error with nothing
+        evaluate close-window with other
+        evaluate settle with owner, 12
+    end when
+    when mode equals "cancel" then
+        evaluate require-ok of text, text with (cancel-named-window-screenshot with owner, ticket), "cancel exact selection"
+    end when
+    value captured is when mode equals "deny-external-owned"
+        give (begin-owned-named-window-screenshot with owner, ticket) otherwise give (begin-named-window-screenshot with owner, ticket) end when
+    when mode equals "success" or mode equals "wrong-owner" then
+        expect (require-ok of text, text with captured, "begin approved capture") equals ticket
+        expect (begin-named-window-screenshot with owner, ticket).is-error with nothing
+        say require-ok of text, text with (poll-named-window-screenshot with owner, ticket), "capture status"
+        say require-ok of text, text with (read-named-window-screenshot-chunk with owner, ticket, 0), "read own pixels"
+        evaluate require-ok of text, text with (cancel-named-window-screenshot with owner, ticket), "release capture"
+    otherwise
+        expect captured.is-error with nothing
+        say captured.unwrap-error with nothing
+        expect (begin-named-window-screenshot with owner, ticket).is-error with nothing
+    end when
+    expect (poll-named-window-screenshot with owner, ticket).is-error with nothing
+    evaluate close-window with owner
+    give 0
+end paragraph

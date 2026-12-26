@@ -1,0 +1,146 @@
+book renewable_microphone
+
+read nilwebview
+read nilwebview.microphone
+read nilwebview.window_control
+read nil.std.core.option
+read nil.std.core.result
+read nil.std.io
+read nil.std.system
+read nil.std.threading
+read nil.std.testing
+
+event-of receives surface as Window, wanted as text returns Event begin paragraph
+    repeat for tick from 0 to 1800
+        value pending is require-ok of PendingEvent, text with (poll-event with surface), "native recorder event"
+        when pending.is-some with nothing then
+            value found is pending.unwrap with nothing
+            consider found.kind
+                when EventKind.Ready then begin block
+                    when wanted equals "ready" then give found end when
+                end block
+                when EventKind.NavigationCompleted then begin block
+                    when wanted equals "navigation" then give found end when
+                end block
+                when EventKind.ScriptCompleted then begin block
+                    when wanted equals "script" then give found end when
+                end block
+                when EventKind.ProviderFailed then evaluate panic with found.detail
+                when EventKind.InitializationFailed then evaluate panic with found.detail
+                when _ then expect yes
+            end consider
+        end when
+        evaluate sleep-ms with 5
+    end repeat
+    evaluate panic with "native event deadline"
+end paragraph
+
+wait-command receives surface as Window, path as text, command as text returns nothing begin paragraph
+    repeat for tick from 0 to 3000
+        when ((nil.std.io::read_text with path).unwrap-or with "") equals command then give nothing end when
+        value pending is require-ok of PendingEvent, text with (poll-event with surface), "pump recorder"
+        evaluate sleep-ms with 5
+    end repeat
+    evaluate panic with "fixture command deadline"
+end paragraph
+
+renewal-for receives surface as Window returns number begin paragraph
+    repeat for tick from 0 to 400
+        value renewed is (renew-session-microphone with surface).unwrap-or with minus 1
+        when renewed does not equal 0 then give renewed end when
+        value pending is require-ok of PendingEvent, text with (poll-event with surface), "wait for trusted track proof"
+        evaluate sleep-ms with 5
+    end repeat
+    evaluate panic with "renewal deadline"
+end paragraph
+
+window-for receives title as text returns Window begin paragraph
+    value result is require-ok of Window, text with (create-window with title, 370, 230), "create window"
+    value ready is event-of with result, "ready"
+    give result
+end paragraph
+
+main returns number begin paragraph
+    value provider is nil.std.system::arg with 0
+    value document is nil.std.system::arg with 1
+    value scenario is nil.std.system::arg with 2
+    value command is nil.std.system::arg with 3
+    value configured is require-ok of Capabilities, text with (configure with provider), "configure mock provider"
+    value owner is window-for with "NIL Renewable Owner"
+    value child is window-for with "NIL Renewable Recorder"
+    value witness is window-for with "NIL Renewable Witness"
+    expect require-ok of boolean, text with (configure-modal-window with child, owner), "own recorder"
+    expect require-ok of boolean, text with (show-window with witness), "show unrelated window"
+    expect require-ok of boolean, text with (show-window with owner), "show native owner"
+    value navigation is require-ok of Operation, text with (navigate with child, document), "load trusted audio document"
+    value loaded is event-of with child, "navigation"
+    expect require-ok of boolean, text with (set-window-decorated with child, no), "make fixture click window-relative"
+    expect require-ok of boolean, text with (show-window with child), "show recorder"
+    expect renewable-microphone-available with child
+    expect (renew-session-microphone with child).is-error with nothing
+    variable armed as boolean is no
+    repeat for tick from 0 to 200
+        value result is when scenario equals "legacy" give (arm-session-microphone with child, document)
+            otherwise give (arm-renewable-session-microphone with child, document) end when
+        when result.is-ok with nothing then
+            expect (result.unwrap with nothing) equals 1
+            set armed to yes
+            stop repeating
+        end when
+        value pending is require-ok of PendingEvent, text with (poll-event with child), "wait for native paint"
+        evaluate sleep-ms with 5
+    end repeat
+    expect armed
+    expect (renew-session-microphone with child).is-error with nothing
+    say "fixture armed"
+    evaluate wait-command with child, command, "first"
+    expect ((microphone-state with child).unwrap-or with 0) equals 2
+    expect (renew-session-microphone with witness).is-error with nothing
+    when scenario equals "extend" then
+        expect (renewal-for with child) equals 2
+        say "fixture renewed"
+        evaluate wait-command with child, command, "past-original"
+        expect ((microphone-state with child).unwrap-or with 0) equals 2
+        say "fixture past original deadline"
+        evaluate wait-command with child, command, "past-renewal"
+    otherwise when scenario equals "legacy" then
+        expect (renew-session-microphone with child).is-error with nothing
+        evaluate wait-command with child, command, "past-renewal"
+    otherwise
+        value prior is when scenario equals "pending-hide" give ((renew-session-microphone with child).unwrap-or with minus 1)
+            otherwise give (renewal-for with child) end when
+        expect prior equals (when scenario equals "pending-hide" give 0 otherwise give 2 end when)
+        when scenario equals "owner-hide" or scenario equals "pending-hide" then
+            expect require-ok of boolean, text with (hide-window with owner), "briefly hide owner"
+            expect require-ok of boolean, text with (show-window with owner), "show the same owner again"
+        end when
+        when scenario equals "child-hide" then
+            expect require-ok of boolean, text with (hide-window with child), "briefly hide recorder"
+            expect require-ok of boolean, text with (show-window with child), "show the same recorder again"
+        end when
+        when scenario equals "navigate" then
+            value operation is require-ok of Operation, text with (navigate with child, document), "reload the same URI"
+            value reloaded is event-of with child, "navigation"
+        end when
+        when scenario equals "stop-capture" then
+            value ending is require-ok of Operation, text with (evaluate-function with child, "return window.stopFixture();"), "stop original stream"
+            value stopped is event-of with child, "script"
+            expect stopped.payload-json equals "true"
+        end when
+        when scenario equals "revoke" then
+            expect ((revoke-microphone with child).unwrap-or with 0) equals 3
+        end when
+        say "fixture interrupted"
+        evaluate wait-command with child, command, "check"
+    end when
+    expect (renewal-for with child) equals minus 1
+    expect ((microphone-state with child).unwrap-or with 0) equals 3
+    expect (arm-renewable-session-microphone with child, document).is-error with nothing
+    expect ((microphone-state with witness).unwrap-or with 9) equals 0
+    say "fixture ended and could not rearm"
+    evaluate wait-command with child, command, "done"
+    expect require-ok of boolean, text with (close-window with child), "close recorder"
+    expect require-ok of boolean, text with (close-window with owner), "close owner"
+    expect require-ok of boolean, text with (close-window with witness), "close witness"
+    give 0
+end paragraph

@@ -1,0 +1,46 @@
+@pragma once
+book nilwebview
+
+read nil.std.core.result
+read nilwebview.types
+
+note intrinsic "webview.v1.microphone"
+wv-microphone receives surface as number, command as number, document as text returns Result of number, text
+
+!!! Arm only a host-controlled, shown document whose frame policy blocks children.
+!!! A view may record once. The engine authenticates no requesting frame on Linux.
+public arm-microphone receives surface as Window, document as text returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 1, document
+end paragraph
+
+!!! The same exact-document, single-grant rules apply with a five-minute hard limit.
+public arm-session-microphone receives surface as Window, document as text returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 3, document
+end paragraph
+
+!!! Query only the optional renewable commands. An older provider may refuse this query.
+public renewable-microphone-available receives surface as Window returns boolean begin paragraph
+    give (wv-microphone with surface.handle, 6, "").is-ok with nothing
+end paragraph
+
+!!! Opt in only after the user's Start gesture in the trusted recording window.
+public arm-renewable-session-microphone receives surface as Window, document as text returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 4, document
+end paragraph
+
+!!! Request extension of the original capture within its current five-minute lease.
+!!! The trusted recording document must implement nilwebviewMicrophoneTrackLive.
+!!! Poll the same operation after 0 (pending); 2 confirms extension.
+!!! The host must separately recheck its session and source authority.
+public renew-session-microphone receives surface as Window returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 5, ""
+end paragraph
+
+public revoke-microphone receives surface as Window returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 0, ""
+end paragraph
+
+!!! 0 idle, 1 armed, 2 granted, 3 ended. Granted describes the lease, not audio levels.
+public microphone-state receives surface as Window returns Result of number, text begin paragraph
+    give wv-microphone with surface.handle, 2, ""
+end paragraph
